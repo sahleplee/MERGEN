@@ -21,8 +21,8 @@
         "redirect_location": "http://192.0.2.20:18080/outside/",
         "soft404": {
           "reference_paths": ["/app/__missing_a__", "/app/__missing_b__", "/app/__missing_c__"],
-          "expected_signature": { "status": 200, "body_length": 512, "body_sha256": "planned-identical-reference-body" },
-          "same_length_real_path": { "path": "/app/real-512", "status": 200, "body_length": 512, "body_sha256": "planned-distinct-real-body" }
+          "expected_signature": { "status": 200, "body_length": 512, "body_identity": "planned-identical-reference-body" },
+          "same_length_real_path": { "path": "/app/real-512", "status": 200, "body_length": 512, "body_identity": "planned-distinct-real-body" }
         },
         "tls": { "url": "https://web.lab.test:18443/app/", "mode": "self_signed", "certificate_validation_default": "fails", "insecure_override_expected": "explicit opt-in permits lab request and is recorded" }
       }
