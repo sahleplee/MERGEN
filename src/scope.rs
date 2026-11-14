@@ -4,14 +4,14 @@ use url::{Host, Url};
 
 pub const MAX_IPV4_TARGETS: usize = 256;
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub struct Scope {
     pub network: BTreeSet<Ipv4Addr>,
     pub web: BTreeSet<WebTarget>,
     pub excluded: Vec<String>,
 }
 
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum WebTarget {
     Hostname(String),
