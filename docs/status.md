@@ -12,3 +12,9 @@ Kod ve canlı Kali laboratuvar doğrulaması henüz yapılmadı. Aşağıdaki t�
 | P5 | Pilot sürüm | Bekliyor | Hata matrisi, performans ölçümü, paketleme ve uçtan uca laboratuvar kabulü tamam |
 
 Sürümler ve uyumluluk hedefleri [araç manifestinde](../config/tool-compatibility.toml) tutulur. `pending` test edilmediğini belirtir; planlanan sürüm güncel veya uyumlu olduğu anlamına gelmez.
+
+## Geliştirme ortamı gözlemi
+
+Kullanıcı onayıyla tam VM yerine WSL üzerinde geliştirme sürüyor. Mevcut ortam için bildirilen envanter: Rust kurulu; Nmap 7.991 (PLAN hedefi 7.99 ile uyuşmuyor); Feroxbuster 2.13.1; Bubblewrap 0.13.1; RustScan kurulu değil. Bunlar araçların birlikte çalıştığını veya Kali hedefini doğrulamaz; manifestteki hedef sürümleri değişmeden kalır. Tam VM ve ağ/laboratuvar testleri henüz çalıştırılmadı.
+
+P0 test beklentileri [izole laboratuvar envanterinde](../lab/inventory.json) ve [pilot kabul senaryolarında](../tests/acceptance/pilot-cases.json) tanımlıdır. Bu JSON'lar uygulanmış ya da çalıştırılmış testler değil, planlanan beklentilerdir.
