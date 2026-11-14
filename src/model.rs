@@ -1,0 +1,148 @@
+use crate::scope::Scope;
+use clap::ValueEnum;
+use serde::Serialize;
+use std::{net::Ipv4Addr, num::NonZeroU16, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, Default, Serialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    Quick,
+    #[default]
+    Standard,
+}
+
+impl Profile {
+    pub const fn limits(self) -> Limits {
+        Limits {
+            tcp_ports: match self {
+                Self::Quick => TcpPorts::Top1000,
+                Self::Standard => TcpPorts::All,
+            },
+            max_network_tasks: 2,
+            rustscan_connections: 64,
+            http_requests_per_second: 5,
+            http_concurrency: 2,
+            directory_depth: match self {
+                Self::Quick => None,
+                Self::Standard => Some(2),
+            },
+            port_discovery_seconds: 1800,
+            service_detection_seconds: 600,
+            directory_seconds: 1800,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TcpPorts {
+    Top1000,
+    All,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Limits {
+    pub tcp_ports: TcpPorts,
+    pub max_network_tasks: u8,
+    pub rustscan_connections: u8,
+    pub http_requests_per_second: u32,
+    pub http_concurrency: u8,
+    pub directory_depth: Option<u8>,
+    pub port_discovery_seconds: u32,
+    pub service_detection_seconds: u32,
+    pub directory_seconds: u32,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Skipped,
+    Interrupted,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStatus {
+    Running,
+    Completed,
+    Failed,
+    Partial,
+    Cancelled,
+    Interrupted,
+}
+
+pub type ScanId = String;
+
+#[derive(Debug, Serialize)]
+pub struct Scan {
+    pub id: ScanId,
+    pub scope: Scope,
+    pub profile: Profile,
+    pub limits: Limits,
+    pub insecure_tls: bool,
+    pub status: ScanStatus,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Task {
+    pub id: String,
+    pub module: String,
+    pub target: String,
+    pub dependencies: Vec<String>,
+    pub reason: String,
+    pub source_evidence_ids: Vec<String>,
+    pub status: TaskStatus,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Evidence {
+    pub id: String,
+    pub task_id: String,
+    pub path: PathBuf,
+    pub sha256: String,
+    pub location: Option<String>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceMethod {
+    Table,
+    Probed,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Observation {
+    OpenTcpPort {
+        address: Ipv4Addr,
+        port: NonZeroU16,
+        evidence_id: String,
+    },
+    Service {
+        address: Ipv4Addr,
+        port: NonZeroU16,
+        name: String,
+        method: ServiceMethod,
+        evidence_id: String,
+    },
+}
+
+pub const REPORT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub schema_version: u32,
+    pub scan: Scan,
+    pub tasks: Vec<Task>,
+    pub observations: Vec<Observation>,
+    pub evidence: Vec<Evidence>,
+}
