@@ -1,0 +1,52 @@
+{
+  "inventory_id": "mergen-p0-isolated-lab-v1",
+  "phase": "P0",
+  "status": "not_run",
+  "provenance": "planned_lab_expectation",
+  "network_execution": "none",
+  "note": "All addresses and responses below are planned test data only. No network commands were run; this is not captured fixture data.",
+  "targets": [
+    {
+      "id": "web-main",
+      "hostname": "web.lab.test",
+      "ip": "192.0.2.10",
+      "services": [
+        { "protocol": "http", "port": 18080, "expected_identity": "HTTP application with /app/ base path" },
+        { "protocol": "https", "port": 18443, "expected_identity": "HTTPS with self-signed lab certificate" },
+        { "protocol": "ssh", "port": 12222, "expected_identity": "SSH on a non-standard port" }
+      ],
+      "web": {
+        "base_url": "http://web.lab.test:18080/app/",
+        "known_paths": ["/app/", "/app/admin/"],
+        "redirect_location": "http://192.0.2.20:18080/outside/",
+        "soft404": {
+          "reference_paths": ["/app/__missing_a__", "/app/__missing_b__", "/app/__missing_c__"],
+          "expected_signature": { "status": 200, "body_length": 512, "body_sha256": "planned-identical-reference-body" },
+          "same_length_real_path": { "path": "/app/real-512", "status": 200, "body_length": 512, "body_sha256": "planned-distinct-real-body" }
+        },
+        "tls": { "url": "https://web.lab.test:18443/app/", "mode": "self_signed", "certificate_validation_default": "fails", "insecure_override_expected": "explicit opt-in permits lab request and is recorded" }
+      }
+    },
+    {
+      "id": "web-vhost-alias",
+      "hostname": "admin.lab.test",
+      "ip": "192.0.2.10",
+      "services": [{ "protocol": "http", "port": 18080, "expected_identity": "distinct virtual host on the same IP" }],
+      "web": { "base_url": "http://admin.lab.test:18080/", "expected_host_header": "admin.lab.test", "expected_separate_endpoint": true }
+    },
+    {
+      "id": "redirect-observer",
+      "hostname": "outside.lab.test",
+      "ip": "192.0.2.20",
+      "services": [{ "protocol": "http", "port": 18080, "expected_identity": "out-of-scope redirect request counter" }],
+      "expected_received_requests": 0
+    }
+  ],
+  "dns_change_case": {
+    "hostname": "web.lab.test",
+    "initial_answer": "192.0.2.10",
+    "later_answer": "192.0.2.20",
+    "expected_task_destination": "192.0.2.10"
+  },
+  "provenance_warning": "192.0.2.0/24 is documentation-only example space; these addresses identify planned fixtures and must not be treated as live targets."
+}
