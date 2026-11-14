@@ -1,15 +1,5 @@
 use sha2::{Digest, Sha256};
-use std::{
-    ffi::OsString,
-    io,
-    path::PathBuf,
-    process::ExitStatus,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
-};
+use std::{ffi::OsString, io, path::PathBuf, process::ExitStatus, sync::Arc, time::Duration};
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -110,10 +100,9 @@ pub async fn run(
     let err = child.stderr.take().expect("stderr configured as piped");
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let (limit_tx, mut limit_rx) = mpsc::unbounded_channel();
+    let (limit_tx, mut limit_rx) = tokio::sync::watch::channel(false);
     let capture = Arc::new(CaptureBudget {
-        used: AtomicU64::new(0),
-        lock: Mutex::new(()),
+        state: Mutex::new(CaptureState::default()),
         limit: spec.output_limit,
         reached: limit_tx,
     });
@@ -133,27 +122,40 @@ pub async fn run(
         tx.clone(),
         false,
     ));
+    let wait_tx = tx.clone();
     let wait_task = tokio::spawn(async move {
         let status = child.wait().await;
-        let _ = tx.send(Event::Exited(status));
+        let _ = wait_tx.send(Event::Exited(status));
     });
+    drop(tx);
 
     let mut stdout = None;
     let mut stderr = None;
     let mut status = None;
+    let mut failure = None;
     let mut termination = Termination::Exited;
     let mut deadline = Instant::now() + spec.timeout;
     let mut stopping = false;
     let mut killed = false;
     let mut cancel_open = true;
     let mut limit_open = true;
-    while stdout.is_none() || stderr.is_none() || status.is_none() {
+    let (mut stdout_done, mut stderr_done, mut status_done) = (false, false, false);
+    while !stdout_done || !stderr_done || !status_done {
         tokio::select! {
             event = rx.recv() => match event {
-                Some(Event::Stdout(result)) => stdout = Some(result?),
-                Some(Event::Stderr(result)) => stderr = Some(result?),
-                Some(Event::Exited(result)) => status = Some(result?),
-                None => return Err(io::Error::other("runner event channel closed")),
+                Some(Event::Stdout(result)) => {
+                    stdout_done = true;
+                    match result { Ok(artifact) => stdout = Some(artifact), Err(error) => { failure.get_or_insert(error); stop_group(pid); stopping = true; deadline = Instant::now() + TERM_GRACE; } }
+                }
+                Some(Event::Stderr(result)) => {
+                    stderr_done = true;
+                    match result { Ok(artifact) => stderr = Some(artifact), Err(error) => { failure.get_or_insert(error); stop_group(pid); stopping = true; deadline = Instant::now() + TERM_GRACE; } }
+                }
+                Some(Event::Exited(result)) => {
+                    status_done = true;
+                    match result { Ok(exit_status) => status = Some(exit_status), Err(error) => { failure.get_or_insert(error); stop_group(pid); stopping = true; deadline = Instant::now() + TERM_GRACE; } }
+                }
+                None => { failure.get_or_insert_with(|| io::Error::other("runner event channel closed")); stop_group(pid); break; },
             },
             _ = tokio::time::sleep_until(deadline), if !stopping => {
                 termination = Termination::TimedOut; stop_group(pid); stopping = true; deadline = Instant::now() + TERM_GRACE;
@@ -165,8 +167,8 @@ pub async fn run(
                     termination = Termination::Cancelled; stop_group(pid); stopping = true; deadline = Instant::now() + TERM_GRACE;
                 }
             }
-            limited = limit_rx.recv(), if !stopping && limit_open => {
-                if limited.is_some() {
+            changed = limit_rx.changed(), if !stopping && limit_open => {
+                if changed.is_ok() && *limit_rx.borrow() {
                     termination = Termination::OutputLimit; stop_group(pid); stopping = true; deadline = Instant::now() + TERM_GRACE;
                 } else {
                     limit_open = false;
@@ -175,15 +177,27 @@ pub async fn run(
             _ = tokio::time::sleep_until(deadline), if stopping && !killed => { kill_group(pid); killed = true; }
         }
     }
-    out_task.await.map_err(join_error)?;
-    err_task.await.map_err(join_error)?;
-    wait_task.await.map_err(join_error)?;
+    for task in [out_task, err_task, wait_task] {
+        if let Err(error) = task.await {
+            failure.get_or_insert_with(|| join_error(error));
+            stop_group(pid);
+        }
+    }
+    cleanup_group(pid).await;
     group.armed = false;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    let stdout = stdout.expect("successful stdout completion has an artifact");
+    let stderr = stderr.expect("successful stderr completion has an artifact");
+    if termination == Termination::Exited && (stdout.truncated || stderr.truncated) {
+        termination = Termination::OutputLimit;
+    }
     Ok(RunOutcome {
         termination,
         exit_status: status,
-        stdout: stdout.unwrap(),
-        stderr: stderr.unwrap(),
+        stdout,
+        stderr,
     })
 }
 
@@ -196,10 +210,16 @@ enum Event {
 
 #[cfg(unix)]
 struct CaptureBudget {
-    used: AtomicU64,
-    lock: Mutex<()>,
+    state: Mutex<CaptureState>,
     limit: u64,
-    reached: mpsc::UnboundedSender<()>,
+    reached: tokio::sync::watch::Sender<bool>,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct CaptureState {
+    used: u64,
+    notified: bool,
 }
 
 async fn create_output(path: &std::path::Path) -> io::Result<File> {
@@ -242,12 +262,14 @@ async fn copy_bounded<R: AsyncRead + Unpin>(
             Ok(n) => n,
             Err(e) => break Err(e),
         };
-        let _lock = capture.lock.lock().await;
-        let current = capture.used.load(Ordering::Relaxed);
-        let take = (capture.limit.saturating_sub(current) as usize).min(n);
+        let mut state = capture.state.lock().await;
+        let take = (capture.limit.saturating_sub(state.used) as usize).min(n);
         if take != n {
             truncated = true;
-            let _ = capture.reached.send(());
+            if !state.notified {
+                capture.reached.send_replace(true);
+                state.notified = true;
+            }
         }
         if take > 0 {
             if let Err(e) = file.write_all(&buf[..take]).await {
@@ -255,7 +277,7 @@ async fn copy_bounded<R: AsyncRead + Unpin>(
             }
             hash.update(&buf[..take]);
             bytes_written += take as u64;
-            capture.used.fetch_add(take as u64, Ordering::Relaxed);
+            state.used += take as u64;
         }
     };
     let result = result.map(|_| Artifact {
@@ -264,6 +286,13 @@ async fn copy_bounded<R: AsyncRead + Unpin>(
         sha256: hex(hash.finalize().as_slice()),
         truncated,
     });
+    let result = match result {
+        Ok(artifact) => match file.flush().await {
+            Ok(()) => file.sync_all().await.map(|_| artifact),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    };
     let _ = events.send(if stdout {
         Event::Stdout(result)
     } else {
@@ -281,6 +310,30 @@ fn stop_group(pid: libc::pid_t) {
 fn kill_group(pid: libc::pid_t) {
     unsafe {
         libc::kill(-pid, libc::SIGKILL);
+    }
+}
+
+#[cfg(unix)]
+fn group_exists(pid: libc::pid_t) -> bool {
+    if unsafe { libc::kill(-pid, 0) } == 0 {
+        true
+    } else {
+        io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+}
+
+#[cfg(unix)]
+async fn cleanup_group(pid: libc::pid_t) {
+    if !group_exists(pid) {
+        return;
+    }
+    stop_group(pid);
+    let deadline = Instant::now() + TERM_GRACE;
+    while group_exists(pid) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if group_exists(pid) {
+        kill_group(pid);
     }
 }
 
