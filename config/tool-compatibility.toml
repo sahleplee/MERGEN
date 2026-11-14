@@ -1,0 +1,30 @@
+# PLAN.md'deki hedeflerdir; Kali'de kurulum veya birlikte çalışma testi yapılmadı.
+schema_version = 1
+qualification = "pending"
+platform = "Kali Linux x86_64"
+package_source = "Kali APT"
+
+[[tools]]
+name = "rustscan"
+target_version = "2.4.1"
+source_url = "https://www.kali.org/tools/rustscan/"
+qualification = "pending"
+
+[[tools]]
+name = "nmap"
+target_version = "7.99"
+source_url = "https://www.kali.org/tools/nmap/"
+qualification = "pending"
+
+[[tools]]
+name = "feroxbuster"
+target_version = "2.13.1"
+source_url = "https://www.kali.org/tools/feroxbuster/"
+qualification = "pending"
+
+[[tools]]
+name = "bubblewrap"
+target_version = "unselected"
+source_url = "https://www.kali.org/tools/bubblewrap/"
+qualification = "pending"
+required_check = "Doctor must exercise the required mount and user namespace operations; binary presence alone is insufficient."
