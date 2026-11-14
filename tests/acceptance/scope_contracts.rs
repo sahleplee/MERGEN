@@ -34,8 +34,16 @@ fn keeps_web_identity_separate_from_network_authority() {
     .unwrap();
     assert!(scope.network.is_empty());
     assert_eq!(scope.web.len(), 2);
-    assert!(scope.web.contains(&WebTarget::Hostname("example.test".into())));
-    assert!(scope.web.contains(&WebTarget::Url("https://192.0.2.1/app/".into())));
+    assert!(
+        scope
+            .web
+            .contains(&WebTarget::Hostname("example.test".into()))
+    );
+    assert!(
+        scope
+            .web
+            .contains(&WebTarget::Url("https://192.0.2.1/app/".into()))
+    );
 }
 
 #[test]
@@ -45,7 +53,10 @@ allow = ["https://example.test/", "https://example.test/private/item", "https://
 exclude = ["https://example.test./private", "192.0.2.0/24"]
 "#;
     let scope = Scope::parse(None, Some(file)).unwrap();
-    assert_eq!(scope.excluded, ["https://example.test./private", "192.0.2.0/24"]);
+    assert_eq!(
+        scope.excluded,
+        ["https://example.test./private", "192.0.2.0/24"]
+    );
     assert_eq!(
         scope.web,
         [
