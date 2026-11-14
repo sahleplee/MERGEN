@@ -114,6 +114,37 @@ fn failure_keeps_previous_snapshot() {
 }
 
 #[test]
+fn snapshots_reserve_space_for_recovery_without_blocking_other_scans() {
+    const CAP: usize = 16 * 1024 * 1024;
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&directory.path().join("data")).unwrap();
+    store.save(&report()).unwrap();
+
+    let mut large = report();
+    large.scan.id = "large".into();
+    large.tasks[0].detail = Some(String::new());
+    let overhead = serde_json::to_vec(&large).unwrap().len();
+    large.tasks[0].detail = Some("x".repeat(CAP - overhead));
+    assert!(store.save(&large).is_err());
+    assert!(store.load("large").unwrap().is_none());
+
+    large.tasks[0]
+        .detail
+        .as_mut()
+        .unwrap()
+        .truncate(CAP - overhead - 132);
+    store.save(&large).unwrap();
+    assert!(store.recover_interrupted(&"x".repeat(63)).is_err());
+    assert_eq!(store.recover_interrupted(&"x".repeat(62)).unwrap(), 2);
+    for id in ["large", "sample"] {
+        let recovered = store.load(id).unwrap().unwrap();
+        assert!(matches!(recovered.scan.status, ScanStatus::Interrupted));
+        assert!(matches!(recovered.tasks[0].status, TaskStatus::Interrupted));
+        assert!(serde_json::to_vec(&recovered).unwrap().len() <= CAP);
+    }
+}
+
+#[test]
 fn unsupported_database_is_rejected() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("data");

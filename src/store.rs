@@ -13,6 +13,9 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RECOVERY_TIMESTAMP_JSON_BYTES: usize = 64;
+// "interrupted" adds four bytes and a timestamp replaces at least two bytes.
+const RECOVERY_BYTES_PER_RUNNING_RECORD: usize = MAX_RECOVERY_TIMESTAMP_JSON_BYTES + 2;
 
 pub struct Store {
     db: Connection,
@@ -57,6 +60,17 @@ impl Store {
 
     pub fn save(&mut self, report: &Report) -> Result<()> {
         let snapshot = encode(report)?;
+        let running_records = usize::from(matches!(report.scan.status, ScanStatus::Running))
+            + report
+                .tasks
+                .iter()
+                .filter(|task| matches!(task.status, TaskStatus::Running))
+                .count();
+        if running_records
+            > (MAX_SNAPSHOT_BYTES - snapshot.len()) / RECOVERY_BYTES_PER_RUNNING_RECORD
+        {
+            return Err("report snapshot exceeds 16 MiB with recovery space reserved".into());
+        }
         // A single statement replaces the task and all linked evidence atomically.
         self.db.execute(
             "INSERT INTO scans (id, snapshot) VALUES (?1, ?2)
@@ -88,6 +102,11 @@ impl Store {
 
     /// Call once at startup while holding the writer lock.
     pub fn recover_interrupted(&mut self, finished_at: &str) -> Result<usize> {
+        if finished_at.len() > MAX_RECOVERY_TIMESTAMP_JSON_BYTES
+            || serde_json::to_string(finished_at)?.len() > MAX_RECOVERY_TIMESTAMP_JSON_BYTES
+        {
+            return Err("recovery timestamp exceeds 64 bytes in JSON".into());
+        }
         let transaction = self.db.transaction()?;
         let mut recovered = 0;
         {
