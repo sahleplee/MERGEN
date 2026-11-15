@@ -58,20 +58,12 @@ fn command(root: &Path, data: &Path, fake: &FakeNmap, args: &[&str]) -> Command 
     command
 }
 
-fn scan_args() -> [&'static str; 6] {
-    [
-        "scan",
-        "127.0.0.1",
-        "--ports",
-        "18080,18081",
-        "--yes",
-        "--task-timeout",
-    ]
+fn scan_args() -> [&'static str; 5] {
+    ["scan", "127.0.0.1", "--ports", "18080,18081", "--yes"]
 }
 
 fn run_scan(root: &Path, data: &Path, fake: &FakeNmap, extra: &[&str]) -> Output {
     let mut args = scan_args().to_vec();
-    args.extend(["1"]);
     args.extend(extra);
     command(root, data, fake, &args).output().unwrap()
 }
@@ -203,7 +195,7 @@ fn timeout_saves_partial_failure() {
     let root = TempDir::new().unwrap();
     let data = root.path().join("history");
     let fake = fake_nmap(root.path(), "timeout");
-    let output = run_scan(root.path(), &data, &fake, &[]);
+    let output = run_scan(root.path(), &data, &fake, &["--task-timeout", "1"]);
     assert_eq!(status_code(&output), Some(3));
     assert_eq!(
         get_report(root.path(), &data, &fake, &output)["scan"]["status"],

@@ -118,6 +118,8 @@ pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
         .to_string_lossy()
         .into_owned();
     let now = timestamp().map_err(|error| (1, error))?;
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(|error| (1, format!("cannot register SIGINT handler: {error}")))?;
     let task_id = format!("{id}-nmap-1");
     let mut limits = options.profile.limits();
     let timeout = u32::try_from(options.timeout.as_secs()).unwrap_or(u32::MAX);
@@ -171,8 +173,9 @@ pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let signal = tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
-        let _ = cancel_tx.send(true);
+        if sigint.recv().await.is_some() {
+            let _ = cancel_tx.send(true);
+        }
     });
     let outcome = run_capture(
         &program,
@@ -354,7 +357,7 @@ fn pending_evidence(scan_id: &str, task_id: &str, name: &str) -> Evidence {
         path: PathBuf::from(scan_id).join(name),
         sha256: None,
         location: None,
-        truncated: false,
+        truncated: true,
     }
 }
 

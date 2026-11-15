@@ -104,7 +104,7 @@ pub fn run_cli() -> ExitCode {
 }
 
 fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
-    let unavailable = |name: &str| (2, format!("{name} is unavailable in P0"));
+    let unavailable = |name: &str| (2, format!("{name} is not implemented yet"));
     match command {
         Command::Scan {
             target,
