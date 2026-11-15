@@ -81,6 +81,8 @@ pub type ScanId = String;
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Scan {
     pub id: ScanId,
+    #[serde(default)]
+    pub modules: Vec<String>,
     pub scope: Scope,
     pub profile: Profile,
     pub limits: Limits,
