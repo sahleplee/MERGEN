@@ -1,6 +1,6 @@
 # MERGEN
 
-MERGEN, yetkili güvenlik değerlendirmeleri için Rust CLI'sidir. Hedef platform Kali Linux x86_64'tür. P1, WSL geliştirme kabulini geçti; P2/P3 kapsamı ve P5 pilot kabulü devam ediyor.
+MERGEN, yetkili güvenlik değerlendirmeleri için Rust CLI'sidir. Hedef platform Kali Linux x86_64'tür. P1, WSL geliştirme kabulini geçti; P2/P3 ve P5 bekliyor.
 
 ## Derleme ve kontroller
 
@@ -27,7 +27,7 @@ Bu dizinler yeniden başlatmadan sonra bulunmayabilir. Yoksa Rust'ı [resmi rust
 
 ## P1 taraması
 
-P1 yalnızca tek IPv4 hedefindeki açık TCP portlarda Nmap servis tespiti yapar. Port keşfi, serbest Nmap argümanları, web taraması veya dizin keşfi çalıştırmaz. Canlı tarama için `--ports` açıkça verilir; etkileşimsiz kullanım `--yes` gerektirir. Örnek kuru önizleme:
+P1 yalnızca tek IPv4 hedefinde açıkça belirtilen TCP portlarında Nmap servis tespiti yapar. Port keşfi, serbest Nmap argümanları, web taraması veya dizin keşfi çalıştırmaz. Canlı tarama için `--ports` açıkça verilir; etkileşimsiz kullanım `--yes` gerektirir. Örnek kuru önizleme:
 
 ```sh
 cargo +1.100.0 run --locked -- scan 127.0.0.1 --ports 18080,18081 --profile quick --dry-run

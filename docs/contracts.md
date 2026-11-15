@@ -2,13 +2,13 @@
 
 ## Mevcut CLI
 
-`mergen scan <hedef> --profile <quick|standard> --dry-run` kapsam ve limitleri JSON olarak gösterir; bağlantı veya araç süreci başlatmaz. Uygun tek IPv4 ve açık port listesi verildiğinde önizleme P1'de kullanılabilir Nmap servis tespiti aşamasını ve argv'yi gösterir.
+`mergen scan <hedef> --profile <quick|standard> --dry-run` kapsam ve limitleri JSON olarak gösterir; bağlantı veya araç süreci başlatmaz. Uygun tek IPv4 ve kullanıcının belirttiği TCP port listesi verildiğinde önizleme P1'de kullanılabilir Nmap servis tespiti aşamasını ve argv'yi gösterir.
 
 Canlı P1 taraması tam olarak bir IPv4 hedefi ve boş olmayan, sıfır içermeyen `--ports` listesi ister. Web hedefi ve birden fazla IPv4 canlı P1 için reddedilir. Yalnızca belirtilen TCP portlarında Nmap servis tespiti yapılır; port keşfi yoktur. Araç argümanları MERGEN tarafından oluşturulur; serbest Nmap/RustScan argümanları kabul edilmez. CLI Nmap yolunu ve argv'yi gösterir. TTY'de `--yes` yoksa onay ister; etkileşimsiz tarama `--yes` gerektirir. Nmap varlığı ve sürümü onaydan sonra denetlenir; izinli geliştirme sürümü değilse hedef taraması başlamaz.
 
-Nmap'in `-sT -Pn -n -sV --version-light` seçenekleri yalnızca açık port listesindeki servis tespiti için kullanılır. Nmap 7.991 WSL geliştirme kabulinde kullanılmıştır; PLAN hedefi 7.99'un uyumluluğu doğrulanmamıştır. Adapter ayrıntısı [P1 notlarında](p1.md), XML parser sınırları [parser belgesinde](nmap-parser.md) bulunur.
+Nmap'in `-sT -Pn -n -sV --version-light` seçenekleri yalnızca kullanıcının belirttiği TCP port listesinde servis tespiti için kullanılır. Nmap 7.991 WSL geliştirme kabulinde kullanılmıştır; PLAN hedefi 7.99'un uyumluluğu doğrulanmamıştır. Adapter ayrıntısı [P1 notlarında](p1.md), XML parser sınırları [parser belgesinde](nmap-parser.md) bulunur.
 
-`quick` ve `standard` varsayılan limit kümeleri taşır; P1'de bunlar tam tarama değildir. `quick` ilk 1.000 portu, `standard` 1–65535 TCP portunu planlar; dizin derinliği sırasıyla yok ve en çok iki alt seviyedir. RustScan ile port keşfi P2, HTTP doğrulama, DNS sabitleme, Feroxbuster, soft-404 ve config izolasyonu P3'tür. `--wordlist` yerel bir dosya gerektirir; `--http-rate` 1–5 istek/s, `--task-timeout` 1–1800 saniye aralığındadır ve süre profil limitini aşamaz. Bu web ayarları P1 canlı scan'de desteklenmez; `--insecure-tls` de P1 canlı taramada reddedilir. `doctor`, `setup`, RustScan ve web taraması henüz uygulanmamıştır.
+`quick` ve `standard` varsayılan limit kümeleri taşır; P1'de bunlar tam tarama değildir. `quick` ilk 1.000 portu, `standard` 1–65535 TCP portunu planlar; dizin derinliği sırasıyla yok ve en çok iki alt seviyedir. RustScan ile port keşfi P2, HTTP doğrulama, DNS sabitleme, Feroxbuster, soft-404 ve config izolasyonu P3'tür. `--wordlist` yerel bir dosya gerektirir; `--http-rate` 1–5 istek/s aralığındadır. `--task-timeout` P1'de desteklenir; 1–1800 saniye aralığındadır ve süre profil limitini aşamaz. Canlı P1 taraması `--wordlist`, `--http-rate` ve `--insecure-tls` seçeneklerini reddeder. `doctor`, `setup`, RustScan ve web taraması henüz uygulanmamıştır.
 
 Başarılı tarama 0, tarama başarısızlığı 1, geçersiz girdi/önkoşul 2, timeout/çıktı sınırında kısmi tarama 3, SIGINT iptali 130 döndürür.
 
@@ -18,7 +18,7 @@ Başarılı tarama 0, tarama başarısızlığı 1, geçersiz girdi/önkoşul 2,
 
 Her gerçek görev başlamadan önce hedef ve göreve sabitlenen IP saklanan izin ve hariç tutmalarla karşılaştırılmalıdır; yeni DNS cevabı, yönlendirme veya hostname gözlemi kapsamı genişletmez.
 
-`--ports` virgülle ayrılmış 1–65535 portlarını alır; sıfır reddedilir ve tekrarlar ayıklanır. `--wordlist` yerel dosya yoludur. Web ayarları canlı P1'de kullanılmaz; ilgili P3 akışı tamamlanana kadar web görevini başlatmazlar.
+`--ports` virgülle ayrılmış 1–65535 portlarını alır; sıfır reddedilir ve tekrarlar ayıklanır. `--wordlist` yerel dosya yoludur. Web ayarları ilgili P3 akışı tamamlanana kadar web görevi başlatmaz.
 
 ## Yerel geçmiş, kanıt ve rapor
 
