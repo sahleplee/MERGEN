@@ -78,7 +78,10 @@ fn run_scan(root: &Path, data: &Path, fake: &FakeNmap, extra: &[&str]) -> Output
 
 fn get_report(root: &Path, data: &Path, fake: &FakeNmap, output: &Output) -> Value {
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let summary = stdout.lines().find(|line| line.starts_with("scan ")).unwrap();
+    let summary = stdout
+        .lines()
+        .find(|line| line.starts_with("scan "))
+        .unwrap();
     let id = summary
         .split_whitespace()
         .nth(1)
