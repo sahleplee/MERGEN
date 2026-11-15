@@ -1,10 +1,10 @@
 # MERGEN
 
-MERGEN, yetkili güvenlik değerlendirmeleri için Rust CLI'sidir. İlk hedef Kali Linux x86_64'tür. Geliştirme P1 entegrasyonunda; mevcut main'de kuru önizleme, yerel geçmiş/rapor altyapısı, süreç yürütücüsü ve Nmap XML ayrıştırıcısı var. Gerçek tarama akışı henüz main'de yoktur.
+MERGEN, yetkili güvenlik değerlendirmeleri için Rust CLI'sidir. Hedef platform Kali Linux x86_64'tür. P1, WSL geliştirme kabulini geçti; P2/P3 kapsamı ve P5 pilot kabulü devam ediyor.
 
 ## Derleme ve kontroller
 
-Depoyu klonladıktan sonra kök dizinde Rust 1.100.0 ve kilitli `Cargo.lock` ile:
+Depoyu klonladıktan sonra kök dizinde sabit Rust 1.100.0 toolchain'i ve `Cargo.lock` ile:
 
 ```sh
 cargo +1.100.0 check --locked
@@ -13,34 +13,44 @@ cargo +1.100.0 fmt --all -- --check
 cargo +1.100.0 clippy --locked --all-targets -- -D warnings
 ```
 
-Toolchain sürümü `rust-toolchain.toml` içinde sabittir.
+Sürüm `rust-toolchain.toml` içinde sabittir.
 
-## Şu anki CLI
+Bu WSL geliştirme oturumunda toolchain sistem geneline kurulmadı; geçici kopya yalnız mevcutsa kullanılabilir:
 
-`scan --dry-run` kapsamı, profili ve limitleri JSON olarak gösterir; ağ isteği veya alt süreç başlatmaz. Örnek:
+```sh
+export CARGO_HOME=/tmp/mergen-dev/cargo
+export RUSTUP_HOME=/tmp/mergen-dev/rustup
+export PATH="$CARGO_HOME/bin:$PATH"
+```
+
+Bu dizinler yeniden başlatmadan sonra bulunmayabilir. Yoksa Rust'ı [resmi rustup kurulumundan](https://rustup.rs/) kurun; depo yine 1.100.0 sürümünü sabitler.
+
+## P1 taraması
+
+P1 yalnızca tek IPv4 hedefindeki açık TCP portlarda Nmap servis tespiti yapar. Port keşfi, serbest Nmap argümanları, web taraması veya dizin keşfi çalıştırmaz. Canlı tarama için `--ports` açıkça verilir; etkileşimsiz kullanım `--yes` gerektirir. Örnek kuru önizleme:
 
 ```sh
 cargo +1.100.0 run --locked -- scan 127.0.0.1 --ports 18080,18081 --profile quick --dry-run
 ```
 
-`quick` ve `standard` profil limitleri tanımlıdır; tam keşif akışı P2/P3'te tamamlanacaktır. Bugünkü main gerçek `scan` için 2 koduyla `unavailable` döner. `doctor`, `setup`, RustScan port keşfi ve web keşfi de henüz kullanılamaz.
-
-P1 canlı tarama entegrasyonu için hedeflenen örnek, kabul testleri geçip entegrasyon main'e alındıktan sonra kullanılacaktır. Ayrı bir terminalde yerel HTTP hedefi başlatın:
+Gerçek yerel HTTP kabul örneği için ilk terminalde sunucuyu başlatın:
 
 ```sh
 python3 -m http.server 18080 --bind 127.0.0.1
 ```
 
-Diğer terminalde planlanan komut:
+İkinci terminalde:
 
 ```sh
-cargo +1.100.0 run --locked -- scan 127.0.0.1 --ports 18080,18081 --profile quick --yes
+cargo +1.100.0 run --locked -- scan 127.0.0.1 --ports 18080,18081 --profile quick --task-timeout 20 --yes
 ```
 
-Canlı taramada tek IPv4 hedefi ve açıkça belirtilen portlar kullanılacak; etkileşimsiz çalıştırma için `--yes` gerekecek. Serbest Nmap argümanları aktarılmayacak. Bu komut mevcut main'de henüz çalışır bir tarama başlatmaz.
+WSL kabul çalıştırmasında 18080 açık HTTP, 18081 kapalı bulundu; komut başarılı bitti ve rapora açık port ile probla belirlenen HTTP servisi yazıldı. Ölçülen kapsam ve sınırlar [P1 kabul notlarında](docs/p1.md) bulunur. `quick` ve `standard` profilleri P1'de full scan yapmaz; RustScan port keşfi P2, HTTP/DNS/dizin modülleri P3'tedir.
+
+`doctor`, `setup`, RustScan keşfi ve web keşfi henüz uygulanmadı. Nmap 7.991 geliştirme sürümü WSL kabulinde kullanıldı; PLAN hedefi 7.99 henüz doğrulanmadı.
 
 ## Geçmiş ve raporlar
 
-`mergen scans list`, `mergen scans show <scan-id>` ve `mergen report <scan-id> --format json` kayıtlı raporlarla kullanılabilir. `--data-dir` veri dizinini seçer. Varsayılan yol, `XDG_DATA_HOME/mergen`; `XDG_DATA_HOME` ayarlı değilse `$HOME/.local/share/mergen` olur. Dizin ve veritabanı yerel kullanıcıya özel izinlerle oluşturulur. Rapor şeması `schema_version: 1`'dir; dosyaya rapor yazma mevcut dosyanın üzerine yazmaz. Entegrasyon tamamlanana kadar main üzerinden yeni tarama kaydı üretilmez.
+`mergen scans list`, `mergen scans show <scan-id>` ve `mergen report <scan-id> --format json` saklanan raporları gösterir. Dosyaya dışa aktarma için `--output report.json` kullanılır; mevcut dosyanın üzerine yazılmaz. `--data-dir` özel veri dizinini seçer. Varsayılan `XDG_DATA_HOME/mergen`, yoksa `$HOME/.local/share/mergen` olur. Raporlar `schema_version: 1` kullanır; kanıt yolları veri dizinine görelidir.
 
-CLI, kapsam ve rapor sınırları [sözleşmelerde](docs/contracts.md), aşama ve doğrulama durumu [durum sayfasında](docs/status.md) açıklanır.
+CLI ve kapsam kuralları [sözleşmelerde](docs/contracts.md), aşamalar [durum sayfasında](docs/status.md) açıklanır.
