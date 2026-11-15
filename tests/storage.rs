@@ -16,6 +16,7 @@ fn report() -> Report {
         schema_version: REPORT_SCHEMA_VERSION,
         scan: Scan {
             id: "sample".into(),
+            modules: vec![],
             scope: Scope::parse(Some("192.0.2.10"), None).unwrap(),
             profile: Profile::Standard,
             limits: Profile::Standard.limits(),
@@ -46,7 +47,7 @@ fn report() -> Report {
             id: "evidence".into(),
             task_id: "task".into(),
             path: "fixture.txt".into(),
-            sha256: "0".repeat(64),
+            sha256: Some("0".repeat(64)),
             location: None,
             truncated: false,
         }],

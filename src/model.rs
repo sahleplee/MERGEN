@@ -120,7 +120,7 @@ pub struct Evidence {
     pub id: String,
     pub task_id: String,
     pub path: PathBuf,
-    pub sha256: String,
+    pub sha256: Option<String>,
     pub location: Option<String>,
     pub truncated: bool,
 }

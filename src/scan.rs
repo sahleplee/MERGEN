@@ -8,13 +8,14 @@ use crate::{
     scope::Scope,
     store::Store,
 };
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     env,
     ffi::OsString,
     fs, io,
     net::Ipv4Addr,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -26,6 +27,7 @@ const VERSION_LIMIT: u64 = 64 * 1024;
 const MODULE: &str = "nmap_service_detection";
 const REASON: &str =
     "explicit-port Nmap service detection only; port/web discovery not yet available";
+type ScanError = (u8, String);
 
 pub struct ScanOptions {
     pub scope: Scope,
@@ -62,43 +64,60 @@ pub fn preview_args(target: Ipv4Addr, ports: &BTreeSet<u16>) -> Vec<String> {
         .collect()
 }
 
-pub async fn execute(options: ScanOptions) -> Result<u8, String> {
-    let target = validate(&options)?;
-    let program = find_nmap().ok_or_else(|| "nmap was not found on PATH".to_owned())?;
-    let artifact_dir = Builder::new()
-        .prefix("scan-")
-        .tempdir_in(&options.data_directory)
-        .map_err(|error| format!("cannot create private artifact directory: {error}"))?;
-    let artifact_dir = artifact_dir.keep();
-    fs::set_permissions(&artifact_dir, fs::Permissions::from_mode(0o700))
-        .map_err(|error| format!("cannot secure artifact directory: {error}"))?;
-    let id = artifact_dir
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
+    let target = validate(&options).map_err(|error| (2, error))?;
+    let program = find_nmap().ok_or_else(|| (2, "nmap was not found on PATH".to_owned()))?;
+    let mut store = open_store(&options.data_directory).map_err(|error| (1, error))?;
+    let version_dir = tempfile::tempdir().map_err(|error| {
+        (
+            1,
+            format!("cannot create temporary version directory: {error}"),
+        )
+    })?;
     let version = run_capture(
         &program,
         vec![OsString::from("--version")],
-        &artifact_dir,
+        version_dir.path(),
         "version",
         Duration::from_secs(10),
         VERSION_LIMIT,
         tokio::sync::watch::channel(false).1,
     )
     .await
-    .map_err(|error| format!("cannot run nmap --version: {error}"))?;
-    if version.termination != Termination::Exited || !version.exit_success() {
-        return Err("nmap --version failed or exceeded its bound".into());
+    .map_err(|error| (1, format!("cannot run nmap --version: {error}")))?;
+    if version.termination != Termination::Exited
+        || !version.exit_status.is_some_and(|status| status.success())
+    {
+        return Err((1, "nmap --version failed or exceeded its bound".into()));
     }
     let version_text = fs::read(&version.stdout.path)
-        .map_err(|error| format!("cannot read nmap version: {error}"))?;
+        .map_err(|error| (1, format!("cannot read nmap version: {error}")))?;
     let tool_version = parse_version(&version_text)
         .filter(|version| nmap_development_versions().contains(version))
-        .ok_or_else(|| "unsupported Nmap version; no target scan was started".to_owned())?;
+        .ok_or_else(|| {
+            (
+                2,
+                "unsupported Nmap version; no target scan was started".to_owned(),
+            )
+        })?;
 
-    let now = timestamp()?;
-    let mut store = open_store(&options.data_directory)?;
+    drop(version_dir);
+    let artifact_tempdir = Builder::new()
+        .prefix("scan-")
+        .tempdir_in(&options.data_directory)
+        .map_err(|error| {
+            (
+                1,
+                format!("cannot create private artifact directory: {error}"),
+            )
+        })?;
+    let artifact_dir = artifact_tempdir.path().to_owned();
+    let id = artifact_dir
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let now = timestamp().map_err(|error| (1, error))?;
     let task_id = format!("{id}-nmap-1");
     let mut limits = options.profile.limits();
     let timeout = u32::try_from(options.timeout.as_secs()).unwrap_or(u32::MAX);
@@ -140,11 +159,15 @@ pub async fn execute(options: ScanOptions) -> Result<u8, String> {
             }),
         }],
         observations: vec![],
-        evidence: vec![],
+        evidence: ["nmap.stdout", "nmap.stderr"]
+            .into_iter()
+            .map(|name| pending_evidence(&id, &task_id, name))
+            .collect(),
     };
     store
         .save(&report)
-        .map_err(|error| format!("cannot save running scan: {error}"))?;
+        .map_err(|error| (1, format!("cannot save running scan: {error}")))?;
+    let _ = artifact_tempdir.keep();
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let signal = tokio::spawn(async move {
@@ -164,10 +187,13 @@ pub async fn execute(options: ScanOptions) -> Result<u8, String> {
     signal.abort();
     let (status, code, detail) = match outcome {
         Ok(outcome) => {
-            report.evidence.extend([
-                evidence(&task_id, &outcome.stdout),
-                evidence(&task_id, &outcome.stderr),
-            ]);
+            let stdout_evidence = evidence(&id, &task_id, &outcome.stdout);
+            let stdout_evidence_id = stdout_evidence.id.clone();
+            replace_evidence(&mut report.evidence, stdout_evidence);
+            replace_evidence(
+                &mut report.evidence,
+                evidence(&id, &task_id, &outcome.stderr),
+            );
             if outcome.termination == Termination::Cancelled {
                 (TaskStatus::Cancelled, 130, "cancelled".to_owned())
             } else if matches!(
@@ -179,32 +205,51 @@ pub async fn execute(options: ScanOptions) -> Result<u8, String> {
                     3,
                     format!("partial: {:?}", outcome.termination),
                 )
-            } else if !outcome.exit_success() {
+            } else if !outcome.exit_status.is_some_and(|status| status.success()) {
                 (TaskStatus::Failed, 1, "Nmap exited unsuccessfully".into())
             } else {
-                let xml = fs::read(&outcome.stdout.path)
-                    .map_err(|error| format!("cannot read retained Nmap XML: {error}"))?;
-                match parse_nmap_xml(&xml, target, &options.ports, &task_id) {
-                    Ok(parsed) if parsed.tool_version == tool_version => {
-                        report.observations = parsed.observations;
-                        (TaskStatus::Succeeded, 0, "completed".into())
+                match fs::read(&outcome.stdout.path) {
+                    Ok(xml) => {
+                        match parse_nmap_xml(&xml, target, &options.ports, &stdout_evidence_id) {
+                            Ok(parsed) if parsed.tool_version == tool_version => {
+                                report.observations = parsed.observations;
+                                (TaskStatus::Succeeded, 0, "completed".into())
+                            }
+                            Ok(_) => (
+                                TaskStatus::Failed,
+                                1,
+                                "Nmap XML version did not match --version".into(),
+                            ),
+                            Err(error) => {
+                                (TaskStatus::Failed, 1, format!("invalid Nmap XML: {error}"))
+                            }
+                        }
                     }
-                    Ok(_) => (
+                    Err(error) => (
                         TaskStatus::Failed,
                         1,
-                        "Nmap XML version did not match --version".into(),
+                        format!("cannot read retained Nmap XML: {error}"),
                     ),
-                    Err(error) => (TaskStatus::Failed, 1, format!("invalid Nmap XML: {error}")),
                 }
             }
         }
-        Err(error) => (
-            TaskStatus::Failed,
-            1,
-            format!("Nmap runner failed: {error}"),
-        ),
+        Err(error) => {
+            for path in [
+                artifact_dir.join("nmap.stdout"),
+                artifact_dir.join("nmap.stderr"),
+            ] {
+                if let Some(evidence) = file_evidence(&id, &task_id, &path) {
+                    replace_evidence(&mut report.evidence, evidence);
+                }
+            }
+            (
+                TaskStatus::Failed,
+                1,
+                format!("Nmap runner failed: {error}"),
+            )
+        }
     };
-    let finished = timestamp()?;
+    let finished = timestamp().map_err(|error| (1, error))?;
     report.tasks[0].status = status;
     report.tasks[0].detail = Some(detail.clone());
     report.tasks[0].finished_at = Some(finished.clone());
@@ -217,11 +262,11 @@ pub async fn execute(options: ScanOptions) -> Result<u8, String> {
     report.scan.finished_at = Some(finished);
     store
         .save(&report)
-        .map_err(|error| format!("cannot save final scan: {error}"))?;
+        .map_err(|error| (1, format!("cannot save final scan: {error}")))?;
     println!(
         "scan {}: {} ({})",
         report.scan.id,
-        detail,
+        sanitize(&detail),
         report.observations.len()
     );
     Ok(code)
@@ -279,18 +324,6 @@ fn nmap_development_versions() -> Vec<String> {
         .unwrap_or_default()
 }
 
-struct Captured {
-    termination: Termination,
-    success: bool,
-    stdout: runner::Artifact,
-    stderr: runner::Artifact,
-}
-impl Captured {
-    fn exit_success(&self) -> bool {
-        self.success
-    }
-}
-
 async fn run_capture(
     program: &Path,
     args: Vec<OsString>,
@@ -299,8 +332,8 @@ async fn run_capture(
     timeout: Duration,
     output_limit: u64,
     cancel: tokio::sync::watch::Receiver<bool>,
-) -> io::Result<Captured> {
-    let outcome = runner::run(
+) -> io::Result<runner::RunOutcome> {
+    runner::run(
         RunSpec {
             program: program.to_owned(),
             args,
@@ -311,27 +344,61 @@ async fn run_capture(
         },
         cancel,
     )
-    .await?;
-    Ok(Captured {
-        termination: outcome.termination,
-        success: outcome.exit_status.is_some_and(|status| status.success()),
-        stdout: outcome.stdout,
-        stderr: outcome.stderr,
-    })
+    .await
 }
 
-fn evidence(task_id: &str, artifact: &runner::Artifact) -> Evidence {
+fn pending_evidence(scan_id: &str, task_id: &str, name: &str) -> Evidence {
+    Evidence {
+        id: format!("{task_id}-{name}"),
+        task_id: task_id.into(),
+        path: PathBuf::from(scan_id).join(name),
+        sha256: None,
+        location: None,
+        truncated: false,
+    }
+}
+
+fn evidence(scan_id: &str, task_id: &str, artifact: &runner::Artifact) -> Evidence {
     Evidence {
         id: format!(
             "{task_id}-{}",
             artifact.path.file_name().unwrap().to_string_lossy()
         ),
         task_id: task_id.into(),
-        path: artifact.path.clone(),
-        sha256: artifact.sha256.clone(),
+        path: PathBuf::from(scan_id).join(artifact.path.file_name().unwrap()),
+        sha256: Some(artifact.sha256.clone()),
         location: None,
         truncated: artifact.truncated,
     }
+}
+
+fn file_evidence(scan_id: &str, task_id: &str, path: &Path) -> Option<Evidence> {
+    let bytes = fs::read(path).ok()?;
+    let sha256 = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(Evidence {
+        id: format!("{task_id}-{}", path.file_name()?.to_string_lossy()),
+        task_id: task_id.into(),
+        path: PathBuf::from(scan_id).join(path.file_name()?),
+        sha256: Some(sha256),
+        location: None,
+        truncated: true,
+    })
+}
+
+fn replace_evidence(evidence: &mut [Evidence], replacement: Evidence) {
+    if let Some(existing) = evidence.iter_mut().find(|item| item.id == replacement.id) {
+        *existing = replacement;
+    }
+}
+
+fn sanitize(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
 }
 
 fn timestamp() -> Result<String, String> {
@@ -341,9 +408,16 @@ fn timestamp() -> Result<String, String> {
 }
 
 fn open_store(directory: &Path) -> Result<Store, String> {
-    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
-        .map_err(|error| error.to_string())?;
+    if let Some(parent) = directory
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|error| error.to_string())?;
+    }
     let mut store = Store::open(directory).map_err(|error| error.to_string())?;
     store
         .recover_interrupted(&timestamp()?)

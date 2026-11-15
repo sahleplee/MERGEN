@@ -9,7 +9,7 @@ use mergen::{
 use serde_json::json;
 use std::{
     env, fs,
-    io::{self, BufRead, IsTerminal, Write},
+    io::{self, IsTerminal, Write},
     num::NonZeroU16,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -160,7 +160,7 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                 let args = scan::preview_args(target, &options.ports);
                 let program = scan::preview_program();
                 println!(
-                    "P1 limited scan: target={target}, ports={}, timeout={}s, argv={program} {}, mode=explicit-port Nmap service detection only",
+                    "P1 limited scan: target={target}, ports={}, timeout={}s, argv={} {}, mode=explicit-port Nmap service detection only",
                     options
                         .ports
                         .iter()
@@ -168,7 +168,8 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                         .collect::<Vec<_>>()
                         .join(","),
                     options.timeout.as_secs(),
-                    args.join(" ")
+                    serde_json::to_string(&program).unwrap_or_else(|_| "\"nmap\"".into()),
+                    serde_json::to_string(&args).unwrap_or_else(|_| "[]".into())
                 );
                 if !yes {
                     if !io::stdin().is_terminal() {
@@ -182,10 +183,6 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                         return Err((130, "scan declined".into()));
                     }
                 }
-                fs::create_dir_all(&data_directory).map_err(runtime)?;
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700))
-                    .map_err(runtime)?;
                 let runtime = tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .build()
@@ -193,20 +190,36 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                 return match runtime.block_on(scan::execute(options)) {
                     Ok(0) => Ok(()),
                     Ok(code) => Err((code, "scan ended with a non-success status".into())),
-                    Err(error) => Err((2, error)),
+                    Err(error) => Err(error),
                 };
             }
+            let p1_available = scope.network.len() == 1
+                && scope.web.is_empty()
+                && !ports.is_empty()
+                && wordlist.is_none()
+                && http_rate.is_none()
+                && !insecure_tls;
+            let preview_argv = scope
+                .network
+                .iter()
+                .next()
+                .map(|target| {
+                    scan::preview_args(*target, &ports.iter().map(|port| port.get()).collect())
+                })
+                .unwrap_or_default();
             let preview = json!({
-                "stage": if ports.is_empty() { "P0" } else { "P1 development" },
+                "stage": if p1_available { "P1 development" } else { "P0" },
                 "scope": scope,
                 "profile": profile,
                 "limits": limits,
                 "port_override": ports,
                 "wordlist_override": wordlist,
                 "insecure_tls": insecure_tls,
-                "execution_available": false,
-                "available_module": if ports.is_empty() { serde_json::Value::Null } else { json!("nmap_service_detection") },
-                "execution_limit": if ports.is_empty() { "dry-run only" } else { "explicit-port Nmap service detection only; port/web discovery not yet available" },
+                "execution_available": p1_available,
+                "available_module": if p1_available { json!("nmap_service_detection") } else { serde_json::Value::Null },
+                "execution_limit": if p1_available { "explicit-port Nmap service detection only; port/web discovery not yet available" } else { "P0 dry-run plan" },
+                "runtime_checks": if p1_available { json!("Nmap presence and development version checked only after confirmation") } else { serde_json::Value::Null },
+                "argv_preview": if p1_available { json!(preview_argv) } else { serde_json::Value::Null },
                 "planned_stages": {
                     "port_discovery": !scope.network.is_empty(),
                     "service_detection": "requires discovered TCP ports",
