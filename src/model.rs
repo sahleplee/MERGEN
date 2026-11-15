@@ -81,6 +81,8 @@ pub type ScanId = String;
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Scan {
     pub id: ScanId,
+    #[serde(default)]
+    pub modules: Vec<String>,
     pub scope: Scope,
     pub profile: Profile,
     pub limits: Limits,
@@ -118,7 +120,7 @@ pub struct Evidence {
     pub id: String,
     pub task_id: String,
     pub path: PathBuf,
-    pub sha256: String,
+    pub sha256: Option<String>,
     pub location: Option<String>,
     pub truncated: bool,
 }

@@ -14,7 +14,7 @@ tempfile = "3"
 time = { version = "0.3", features = ["formatting"] }
 toml = "0.8"
 url = "2"
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "time", "sync"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "time", "sync", "signal"] }
 sha2 = "0.11"
 
 [target.'cfg(unix)'.dependencies]

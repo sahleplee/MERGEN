@@ -2,13 +2,14 @@ use clap::{Parser, Subcommand, ValueEnum};
 use mergen::{
     model::Profile,
     report::{export_json, write_json},
+    scan::{self, ScanOptions},
     scope::Scope,
     store::Store,
 };
 use serde_json::json;
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     num::NonZeroU16,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -103,7 +104,7 @@ pub fn run_cli() -> ExitCode {
 }
 
 fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
-    let unavailable = |name: &str| (2, format!("{name} is unavailable in P0"));
+    let unavailable = |name: &str| (2, format!("{name} is not implemented yet"));
     match command {
         Command::Scan {
             target,
@@ -115,7 +116,7 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
             wordlist,
             http_rate,
             task_timeout,
-            ..
+            yes,
         } => {
             let scope_toml = scope
                 .map(fs::read_to_string)
@@ -131,9 +132,6 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                     return Err((2, "wordlist must refer to a local file".into()));
                 }
             }
-            if !dry_run {
-                return Err(unavailable("scan execution"));
-            }
             let mut limits = profile.limits();
             if let Some(rate) = http_rate {
                 limits.http_requests_per_second = rate;
@@ -143,15 +141,85 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                 limits.service_detection_seconds = limits.service_detection_seconds.min(timeout);
                 limits.directory_seconds = limits.directory_seconds.min(timeout);
             }
+            if !dry_run {
+                if wordlist.is_some() || http_rate.is_some() || insecure_tls {
+                    return Err((2, "--wordlist, --http-rate, and --insecure-tls are not supported by P1 live scans".into()));
+                }
+                let data_directory = history_directory(data_dir)?;
+                let options = ScanOptions {
+                    scope,
+                    profile,
+                    ports: ports.iter().map(|port| port.get()).collect(),
+                    timeout: std::time::Duration::from_secs(u64::from(
+                        limits.service_detection_seconds,
+                    )),
+                    insecure_tls,
+                    data_directory: data_directory.clone(),
+                };
+                let target = scan::validate(&options).map_err(|error| (2, error))?;
+                let args = scan::preview_args(target, &options.ports);
+                let program = scan::preview_program();
+                println!(
+                    "P1 limited scan: target={target}, ports={}, timeout={}s, argv={} {}, mode=explicit-port Nmap service detection only",
+                    options
+                        .ports
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    options.timeout.as_secs(),
+                    serde_json::to_string(&program).unwrap_or_else(|_| "\"nmap\"".into()),
+                    serde_json::to_string(&args).unwrap_or_else(|_| "[]".into())
+                );
+                if !yes {
+                    if !io::stdin().is_terminal() {
+                        return Err((2, "non-interactive scans require --yes".into()));
+                    }
+                    print!("Start this scan? [y/N] ");
+                    io::stdout().flush().map_err(runtime)?;
+                    let mut answer = String::new();
+                    io::stdin().read_line(&mut answer).map_err(runtime)?;
+                    if !matches!(answer.trim(), "y" | "Y" | "yes" | "YES") {
+                        return Err((130, "scan declined".into()));
+                    }
+                }
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(runtime)?;
+                return match runtime.block_on(scan::execute(options)) {
+                    Ok(0) => Ok(()),
+                    Ok(code) => Err((code, "scan ended with a non-success status".into())),
+                    Err(error) => Err(error),
+                };
+            }
+            let p1_available = scope.network.len() == 1
+                && scope.web.is_empty()
+                && !ports.is_empty()
+                && wordlist.is_none()
+                && http_rate.is_none()
+                && !insecure_tls;
+            let preview_argv = scope
+                .network
+                .iter()
+                .next()
+                .map(|target| {
+                    scan::preview_args(*target, &ports.iter().map(|port| port.get()).collect())
+                })
+                .unwrap_or_default();
             let preview = json!({
-                "stage": "P0",
+                "stage": if p1_available { "P1 development" } else { "P0" },
                 "scope": scope,
                 "profile": profile,
                 "limits": limits,
                 "port_override": ports,
                 "wordlist_override": wordlist,
                 "insecure_tls": insecure_tls,
-                "execution_available": false,
+                "execution_available": p1_available,
+                "available_module": if p1_available { json!("nmap_service_detection") } else { serde_json::Value::Null },
+                "execution_limit": if p1_available { "explicit-port Nmap service detection only; port/web discovery not yet available" } else { "P0 dry-run plan" },
+                "runtime_checks": if p1_available { json!("Nmap presence and development version checked only after confirmation") } else { serde_json::Value::Null },
+                "argv_preview": if p1_available { json!(preview_argv) } else { serde_json::Value::Null },
                 "planned_stages": {
                     "port_discovery": !scope.network.is_empty(),
                     "service_detection": "requires discovered TCP ports",
@@ -207,17 +275,7 @@ fn show_report(
 }
 
 fn open_history(data_dir: Option<PathBuf>) -> Result<Store, CliError> {
-    let directory = match data_dir {
-        Some(path) => path,
-        None => match env::var_os("XDG_DATA_HOME").filter(|path| !path.is_empty()) {
-            Some(path) => absolute_env_path(path, "XDG_DATA_HOME")?.join("mergen"),
-            None => {
-                let home = env::var_os("HOME")
-                    .ok_or_else(|| (2, "set HOME, XDG_DATA_HOME, or --data-dir".into()))?;
-                absolute_env_path(home, "HOME")?.join(".local/share/mergen")
-            }
-        },
-    };
+    let directory = history_directory(data_dir)?;
     if let Some(parent) = directory
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -235,6 +293,21 @@ fn open_history(data_dir: Option<PathBuf>) -> Result<Store, CliError> {
         .map_err(runtime)?;
     store.recover_interrupted(&now).map_err(runtime)?;
     Ok(store)
+}
+
+fn history_directory(data_dir: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    let directory = match data_dir {
+        Some(path) => path,
+        None => match env::var_os("XDG_DATA_HOME").filter(|path| !path.is_empty()) {
+            Some(path) => absolute_env_path(path, "XDG_DATA_HOME")?.join("mergen"),
+            None => {
+                let home = env::var_os("HOME")
+                    .ok_or_else(|| (2, "set HOME, XDG_DATA_HOME, or --data-dir".into()))?;
+                absolute_env_path(home, "HOME")?.join(".local/share/mergen")
+            }
+        },
+    };
+    Ok(directory)
 }
 
 fn absolute_env_path(path: std::ffi::OsString, name: &str) -> Result<PathBuf, CliError> {
