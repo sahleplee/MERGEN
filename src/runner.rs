@@ -83,6 +83,22 @@ pub async fn run(
         .kill_on_drop(true);
     use std::os::unix::process::CommandExt;
     command.as_std_mut().process_group(0);
+    #[cfg(target_os = "linux")]
+    {
+        let parent_pid = unsafe { libc::getpid() };
+        // Keep the direct tool process from surviving a SIGKILL of MERGEN.
+        unsafe {
+            command.as_std_mut().pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent_pid {
+                    return Err(io::Error::from_raw_os_error(libc::EINTR));
+                }
+                Ok(())
+            });
+        }
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -273,6 +289,9 @@ async fn copy_bounded<R: AsyncRead + Unpin>(
         }
         if take > 0 {
             if let Err(e) = file.write_all(&buf[..take]).await {
+                break Err(e);
+            }
+            if let Err(e) = file.flush().await {
                 break Err(e);
             }
             hash.update(&buf[..take]);
