@@ -1,9 +1,9 @@
 use crate::scope::Scope;
 use clap::ValueEnum;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{net::Ipv4Addr, num::NonZeroU16, path::PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, Serialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
     Quick,
@@ -33,14 +33,14 @@ impl Profile {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TcpPorts {
     Top1000,
     All,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Limits {
     pub tcp_ports: TcpPorts,
     pub max_network_tasks: u8,
@@ -53,7 +53,7 @@ pub struct Limits {
     pub directory_seconds: u32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     Pending,
@@ -65,7 +65,7 @@ pub enum TaskStatus {
     Interrupted,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanStatus {
     Running,
@@ -78,7 +78,7 @@ pub enum ScanStatus {
 
 pub type ScanId = String;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Scan {
     pub id: ScanId,
     pub scope: Scope,
@@ -90,7 +90,7 @@ pub struct Scan {
     pub finished_at: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Task {
     pub id: String,
     pub module: String,
@@ -100,9 +100,20 @@ pub struct Task {
     pub source_evidence_ids: Vec<String>,
     pub status: TaskStatus,
     pub detail: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub execution: Option<ExecutionMetadata>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ExecutionMetadata {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    pub tool_version: String,
+    pub adapter_version: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Evidence {
     pub id: String,
     pub task_id: String,
@@ -112,14 +123,14 @@ pub struct Evidence {
     pub truncated: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceMethod {
     Table,
     Probed,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Observation {
     OpenTcpPort {
@@ -138,7 +149,7 @@ pub enum Observation {
 
 pub const REPORT_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Report {
     pub schema_version: u32,
     pub scan: Scan,

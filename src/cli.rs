@@ -1,11 +1,29 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use mergen::{model::Profile, scope::Scope};
+use mergen::{
+    model::Profile,
+    report::{export_json, write_json},
+    scope::Scope,
+    store::Store,
+};
 use serde_json::json;
-use std::{fs, num::NonZeroU16, path::PathBuf, process::ExitCode};
+use std::{
+    env, fs,
+    io::{self, Write},
+    num::NonZeroU16,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+type CliError = (u8, String);
 
 #[derive(Parser)]
 #[command(version, about = "MERGEN laboratory pilot")]
 struct Cli {
+    /// Override the local scan history directory.
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -65,16 +83,26 @@ enum Format {
 }
 
 pub fn run_cli() -> ExitCode {
-    match run(Cli::parse().command) {
+    match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err((code, message)) => {
+            let message: String = message
+                .chars()
+                .map(|character| {
+                    if character.is_control() {
+                        ' '
+                    } else {
+                        character
+                    }
+                })
+                .collect();
             eprintln!("mergen: {message}");
             ExitCode::from(code)
         }
     }
 }
 
-fn run(command: Command) -> Result<(), (u8, String)> {
+fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
     let unavailable = |name: &str| (2, format!("{name} is unavailable in P0"));
     match command {
         Command::Scan {
@@ -136,7 +164,83 @@ fn run(command: Command) -> Result<(), (u8, String)> {
         }
         Command::Doctor => Err(unavailable("doctor")),
         Command::Setup { .. } => Err(unavailable("setup")),
-        Command::Scans { .. } => Err(unavailable("scan history")),
-        Command::Report { .. } => Err(unavailable("report export")),
+        Command::Scans {
+            command: ScansCommand::List,
+        } => {
+            let store = open_history(data_dir)?;
+            let scans = store.list().map_err(runtime)?;
+            let mut stdout = io::stdout().lock();
+            serde_json::to_writer_pretty(&mut stdout, &scans).map_err(runtime)?;
+            writeln!(stdout).map_err(runtime)
+        }
+        Command::Scans {
+            command: ScansCommand::Show { scan_id },
+        } => show_report(data_dir, &scan_id, None),
+        Command::Report {
+            scan_id, output, ..
+        } => show_report(data_dir, &scan_id, output.as_deref()),
     }
+}
+
+fn runtime(error: impl std::fmt::Display) -> CliError {
+    (1, error.to_string())
+}
+
+fn show_report(
+    data_dir: Option<PathBuf>,
+    scan_id: &str,
+    output: Option<&Path>,
+) -> Result<(), CliError> {
+    if scan_id.trim().is_empty() || scan_id.chars().any(char::is_control) {
+        return Err((2, "invalid scan ID".into()));
+    }
+    let store = open_history(data_dir)?;
+    let report = store
+        .load(scan_id)
+        .map_err(runtime)?
+        .ok_or_else(|| (2, format!("scan ID {scan_id:?} was not found")))?;
+    match output {
+        Some(path) => export_json(&report, path),
+        None => write_json(&report, io::stdout().lock()),
+    }
+    .map_err(runtime)
+}
+
+fn open_history(data_dir: Option<PathBuf>) -> Result<Store, CliError> {
+    let directory = match data_dir {
+        Some(path) => path,
+        None => match env::var_os("XDG_DATA_HOME").filter(|path| !path.is_empty()) {
+            Some(path) => absolute_env_path(path, "XDG_DATA_HOME")?.join("mergen"),
+            None => {
+                let home = env::var_os("HOME")
+                    .ok_or_else(|| (2, "set HOME, XDG_DATA_HOME, or --data-dir".into()))?;
+                absolute_env_path(home, "HOME")?.join(".local/share/mergen")
+            }
+        },
+    };
+    if let Some(parent) = directory
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(runtime)?;
+    }
+    let mut store = Store::open(&directory)
+        .map_err(|error| (1, format!("cannot open scan history: {error}")))?;
+    let now = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .map_err(runtime)?;
+    store.recover_interrupted(&now).map_err(runtime)?;
+    Ok(store)
+}
+
+fn absolute_env_path(path: std::ffi::OsString, name: &str) -> Result<PathBuf, CliError> {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err((2, format!("{name} must be an absolute path")));
+    }
+    Ok(path)
 }

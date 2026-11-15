@@ -7,7 +7,15 @@ publish = false
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 quick-xml = "0.42"
+rusqlite = { version = "0.42", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
+time = { version = "0.3", features = ["formatting"] }
 toml = "0.8"
 url = "2"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "time", "sync"] }
+sha2 = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
