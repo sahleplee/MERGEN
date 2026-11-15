@@ -31,6 +31,7 @@ fn history_recovers_and_exports_stored_report() {
             schema_version: REPORT_SCHEMA_VERSION,
             scan: Scan {
                 id: "sample".into(),
+                modules: vec![],
                 scope: Scope::parse(Some("192.0.2.10"), None).unwrap(),
                 profile: Profile::Standard,
                 limits: Profile::Standard.limits(),

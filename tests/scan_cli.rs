@@ -1,0 +1,322 @@
+#![cfg(unix)]
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+
+struct FakeNmap {
+    path: PathBuf,
+    marker: PathBuf,
+}
+
+fn fake_nmap(root: &Path, mode: &str) -> FakeNmap {
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let marker = root.join("target-invoked");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nmap/nmap-7.991-loopback.xml");
+    let behavior = match mode {
+        "success" => format!("cat '{}'", fixture.display()),
+        "nonzero" => "printf 'retained partial output'; printf 'fake failure' >&2; exit 9".into(),
+        "truncated" => "head -c 9000000 /dev/zero".into(),
+        "timeout" | "cancel" => "sleep 5".into(),
+        "badxml" => "printf '<nmaprun'".into(),
+        _ => "exit 0".into(),
+    };
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'Nmap version {} ( https://nmap.org )\\n'; exit 0; fi\nprintf target > '{}'\n{}\n",
+        if mode == "unknown" { "8.0" } else { "7.991" },
+        marker.display(),
+        behavior
+    );
+    let path = bin.join("nmap");
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    FakeNmap { path: bin, marker }
+}
+
+fn command(root: &Path, data: &Path, fake: &FakeNmap, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mergen"));
+    command
+        .arg("--data-dir")
+        .arg(data)
+        .args(args)
+        .env(
+            "PATH",
+            format!("{}:/usr/local/bin:/usr/bin:/bin", fake.path.display()),
+        )
+        .current_dir(root)
+        .stdin(Stdio::null());
+    command
+}
+
+fn scan_args() -> [&'static str; 6] {
+    [
+        "scan",
+        "127.0.0.1",
+        "--ports",
+        "18080,18081",
+        "--yes",
+        "--task-timeout",
+    ]
+}
+
+fn run_scan(root: &Path, data: &Path, fake: &FakeNmap, extra: &[&str]) -> Output {
+    let mut args = scan_args().to_vec();
+    args.extend(["1"]);
+    args.extend(extra);
+    command(root, data, fake, &args).output().unwrap()
+}
+
+fn get_report(root: &Path, data: &Path, fake: &FakeNmap, output: &Output) -> Value {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let summary = stdout.lines().find(|line| line.starts_with("scan ")).unwrap();
+    let id = summary
+        .split_whitespace()
+        .nth(1)
+        .expect("scan ID in summary")
+        .trim_end_matches(':');
+    let report = command(root, data, fake, &["report", id]).output().unwrap();
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    serde_json::from_slice(&report.stdout).unwrap()
+}
+
+fn status_code(output: &Output) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    output
+        .status
+        .code()
+        .or_else(|| output.status.signal().map(|signal| 128 + signal))
+}
+
+fn evidence<'a>(report: &'a Value, id: &str) -> &'a Value {
+    report["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn successful_scan_links_inventory_to_hashed_xml_evidence() {
+    let root = TempDir::new().unwrap();
+    let data = root.path().join("history");
+    let fake = fake_nmap(root.path(), "success");
+    let output = run_scan(root.path(), &data, &fake, &[]);
+    assert_eq!(
+        status_code(&output),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = get_report(root.path(), &data, &fake, &output);
+    assert_eq!(report["scan"]["status"], "completed");
+    assert_eq!(
+        report["scan"]["modules"],
+        serde_json::json!(["nmap_service_detection"])
+    );
+    assert_eq!(
+        report["tasks"][0]["reason"],
+        "explicit-port Nmap service detection only; port/web discovery not yet available"
+    );
+    assert_eq!(report["observations"].as_array().unwrap().len(), 2);
+    for observation in report["observations"].as_array().unwrap() {
+        let id = observation["evidence_id"].as_str().unwrap();
+        let item = evidence(&report, id);
+        let bytes = fs::read(data.join(item["path"].as_str().unwrap())).unwrap();
+        assert_eq!(item["sha256"], hex(&bytes));
+        assert!(!item["truncated"].as_bool().unwrap());
+    }
+    assert!(fs::metadata(data.join(report["scan"]["id"].as_str().unwrap())).is_ok());
+}
+
+#[test]
+fn nonzero_exit_retains_raw_stdout_and_stderr() {
+    let root = TempDir::new().unwrap();
+    let data = root.path().join("history");
+    let fake = fake_nmap(root.path(), "nonzero");
+    let output = run_scan(root.path(), &data, &fake, &[]);
+    assert_eq!(status_code(&output), Some(1));
+    let report = get_report(root.path(), &data, &fake, &output);
+    assert_eq!(report["scan"]["status"], "failed");
+    assert_eq!(report["evidence"].as_array().unwrap().len(), 2);
+    for item in report["evidence"].as_array().unwrap() {
+        let bytes = fs::read(data.join(item["path"].as_str().unwrap())).unwrap();
+        assert_eq!(item["sha256"], hex(&bytes));
+    }
+}
+
+#[test]
+fn malformed_or_truncated_xml_never_succeeds() {
+    let root = TempDir::new().unwrap();
+    let data = root.path().join("history");
+    let fake = fake_nmap(root.path(), "badxml");
+    let output = run_scan(root.path(), &data, &fake, &[]);
+    assert_eq!(status_code(&output), Some(1));
+    assert_eq!(
+        get_report(root.path(), &data, &fake, &output)["scan"]["status"],
+        "failed"
+    );
+
+    let root2 = TempDir::new().unwrap();
+    let data2 = root2.path().join("history");
+    let fake2 = fake_nmap(root2.path(), "truncated");
+    let output2 = run_scan(root2.path(), &data2, &fake2, &[]);
+    assert_eq!(status_code(&output2), Some(3));
+    let report = get_report(root2.path(), &data2, &fake2, &output2);
+    assert_eq!(report["scan"]["status"], "partial");
+    assert!(
+        report["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["truncated"] == true)
+    );
+    assert!(report["observations"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn timeout_saves_partial_failure() {
+    let root = TempDir::new().unwrap();
+    let data = root.path().join("history");
+    let fake = fake_nmap(root.path(), "timeout");
+    let output = run_scan(root.path(), &data, &fake, &[]);
+    assert_eq!(status_code(&output), Some(3));
+    assert_eq!(
+        get_report(root.path(), &data, &fake, &output)["scan"]["status"],
+        "partial"
+    );
+}
+
+#[test]
+fn unsupported_version_never_invokes_target_and_never_creates_scan_artifacts() {
+    let root = TempDir::new().unwrap();
+    let data = root.path().join("history");
+    let fake = fake_nmap(root.path(), "unknown");
+    let output = run_scan(root.path(), &data, &fake, &[]);
+    assert_eq!(status_code(&output), Some(2));
+    assert!(!fake.marker.exists());
+    assert!(!fs::read_dir(&data).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("scan-")
+    }));
+}
+
+#[test]
+fn consent_scope_and_dry_run_rejections_leave_history_uncreated() {
+    let root = TempDir::new().unwrap();
+    let data = root.path().join("history");
+    let fake = fake_nmap(root.path(), "success");
+    let no_yes = command(
+        root.path(),
+        &data,
+        &fake,
+        &["scan", "127.0.0.1", "--ports", "80"],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(status_code(&no_yes), Some(2));
+    assert!(!data.exists());
+    let missing_ports = command(root.path(), &data, &fake, &["scan", "127.0.0.1", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(status_code(&missing_ports), Some(2));
+    let web = command(
+        root.path(),
+        &data,
+        &fake,
+        &["scan", "https://127.0.0.1/", "--ports", "80", "--yes"],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(status_code(&web), Some(2));
+    let dry = command(
+        root.path(),
+        &data,
+        &fake,
+        &["scan", "127.0.0.1", "--ports", "80", "--dry-run"],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(status_code(&dry), Some(0));
+    let preview: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(preview["execution_available"], true);
+    assert_eq!(preview["available_module"], "nmap_service_detection");
+    assert_eq!(
+        preview["runtime_checks"],
+        "Nmap presence and development version checked only after confirmation"
+    );
+    assert!(!data.exists());
+    assert!(!fake.marker.exists());
+}
+
+#[test]
+fn sigint_saves_cancelled_scan_and_exits_130() {
+    let root = TempDir::new().unwrap();
+    let data = root.path().join("history");
+    let fake = fake_nmap(root.path(), "cancel");
+    let mut child = command(
+        root.path(),
+        &data,
+        &fake,
+        &[
+            "scan",
+            "127.0.0.1",
+            "--ports",
+            "18080,18081",
+            "--yes",
+            "--task-timeout",
+            "10",
+        ],
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    wait_for(&fake.marker, &mut child);
+    thread::sleep(Duration::from_millis(100));
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT);
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(status_code(&output), Some(130));
+    assert_eq!(
+        get_report(root.path(), &data, &fake, &output)["scan"]["status"],
+        "cancelled"
+    );
+}
+
+fn wait_for(marker: &Path, child: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() && Instant::now() < deadline {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "CLI exited before starting target invocation"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(marker.exists(), "target invocation did not start");
+}
