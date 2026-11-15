@@ -114,6 +114,17 @@ fn accepts_closed_ports_summarized_by_extraports_and_rejects_incomplete_coverage
 
     let missing_ports = xml("").replace("<ports></ports>", "");
     assert!(parse_nmap_xml(missing_ports.as_bytes(), TARGET, &ports(&[]), EVIDENCE).is_err());
+
+    for state in ["open", "open|filtered"] {
+        let aggregated_open = xml(&format!(r#"<extraports state="{state}" count="1"/>"#));
+        assert!(parse_nmap_xml(
+            aggregated_open.as_bytes(),
+            TARGET,
+            &ports(&[8080]),
+            EVIDENCE
+        )
+        .is_err());
+    }
 }
 
 #[test]

@@ -198,6 +198,11 @@ impl<'a> Parser<'a> {
             if !valid_port_state(state) {
                 return Err(ParseError::new("unknown Nmap extraports state"));
             }
+            if matches!(state.as_str(), "open" | "open|filtered") {
+                return Err(ParseError::new(
+                    "aggregated Nmap open ports cannot be attributed to port numbers",
+                ));
+            }
             let count = attributes
                 .get("count")
                 .ok_or_else(|| ParseError::new("extraports element is missing count"))?
