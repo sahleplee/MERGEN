@@ -1,74 +1,46 @@
 # MERGEN
 
-MERGEN, yetkili güvenlik değerlendirmeleri için kapsamı, keşfi ve kanıtları yönetmeyi hedefleyen Rust CLI projesidir. İlk hedef Kali Linux x86_64'tür. Kodlama P1 altyapısına geçiyor; P0 kapsam/profil önizlemesi ve sözleşmeleri mevcut, ağ taraması henüz çalıştırılamaz.
+MERGEN, yetkili güvenlik değerlendirmeleri için Rust CLI'sidir. İlk hedef Kali Linux x86_64'tür. Geliştirme P1 entegrasyonunda; mevcut main'de kuru önizleme, yerel geçmiş/rapor altyapısı, süreç yürütücüsü ve Nmap XML ayrıştırıcısı var. Gerçek tarama akışı henüz main'de yoktur.
 
-## Şu an kullanılabilen davranış
+## Derleme ve kontroller
 
-`scan --dry-run` hedef/kapsam girdisini doğrular ve seçilen profilin sınırlarını JSON olarak gösterir. Ağ bağlantısı açmaz ve harici araç başlatmaz. Şu anda `quick` ve `standard` profilleri, `--scope` TOML dosyası ve sınırlı önizleme seçenekleri kullanılabilir.
-
-Örneğin `scope.toml`:
-
-```toml
-allow = ["192.0.2.10", "http://web.lab.test/app/"]
-exclude = ["192.0.2.20"]
-```
-
-Önizleme:
+Depoyu klonladıktan sonra kök dizinde Rust 1.100.0 ve kilitli `Cargo.lock` ile:
 
 ```sh
-cargo run --locked -- scan --scope scope.toml --profile standard --dry-run
+cargo +1.100.0 check --locked
+cargo +1.100.0 test --locked
+cargo +1.100.0 fmt --all -- --check
+cargo +1.100.0 clippy --locked --all-targets -- -D warnings
 ```
 
-Bu girdi için kapsamın ve standard profilinin ilgili JSON çıktısı:
+Toolchain sürümü `rust-toolchain.toml` içinde sabittir.
 
-```json
-{
-  "stage": "P0",
-  "scope": {
-    "network": ["192.0.2.10"],
-    "web": [{"kind": "url", "value": "http://web.lab.test/app/"}],
-    "excluded": ["192.0.2.20"]
-  },
-  "profile": "standard",
-  "limits": {
-    "tcp_ports": "all",
-    "max_network_tasks": 2,
-    "rustscan_connections": 64,
-    "http_requests_per_second": 5,
-    "http_concurrency": 2,
-    "directory_depth": 2,
-    "port_discovery_seconds": 1800,
-    "service_detection_seconds": 600,
-    "directory_seconds": 1800
-  },
-  "port_override": [],
-  "wordlist_override": null,
-  "insecure_tls": false,
-  "execution_available": false,
-  "planned_stages": {
-    "port_discovery": true,
-    "service_detection": "requires discovered TCP ports",
-    "http_verification": "requires web scope and an authorized web target",
-    "directory_discovery": "requires verified HTTP"
-  }
-}
-```
+## Şu anki CLI
 
-Kapsamda `allow` izin verilen hedefleri belirtir, `exclude` hariç tutmaları belirtir; hariç tutmalar önceliklidir. IP/CIDR ağ kapsamıdır, hostname ve URL yalnız web kimliği oluşturur. Bu bir laboratuvar örneğidir; hedefleri yalnız yetkiniz olan ortamlarda kullanın. Ayrıntılar ve P0 sınırlamaları için [kapsam sözleşmesine](docs/contracts.md) bakın.
-
-## Geliştirici komutları
-
-Rust 1.100.0 toolchain'i ve `rustfmt`/`clippy` bileşenleri `rust-toolchain.toml` içinde sabitlidir. Depo kökünde:
+`scan --dry-run` kapsamı, profili ve limitleri JSON olarak gösterir; ağ isteği veya alt süreç başlatmaz. Örnek:
 
 ```sh
-cargo fmt --all -- --check
-cargo check --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo +1.100.0 run --locked -- scan 127.0.0.1 --ports 18080,18081 --profile quick --dry-run
 ```
 
-İsteğe bağlı geliştirme cache'i `/tmp/mergen-dev` altında tutulabilir; geçici dizinin yeniden başlatmalar boyunca saklanacağına veya otomatik silineceğine güvenmeyin.
+`quick` ve `standard` profil limitleri tanımlıdır; tam keşif akışı P2/P3'te tamamlanacaktır. Bugünkü main gerçek `scan` için 2 koduyla `unavailable` döner. `doctor`, `setup`, RustScan port keşfi ve web keşfi de henüz kullanılamaz.
 
-## Henüz uygulanmayanlar
+P1 canlı tarama entegrasyonu için hedeflenen örnek, kabul testleri geçip entegrasyon main'e alındıktan sonra kullanılacaktır. Ayrı bir terminalde yerel HTTP hedefi başlatın:
 
-Gerçek `scan`, `doctor`, `setup`, `scans list/show` ve `report` sözdizimleri P0'da tanınsa da henüz kullanılamaz. Tam tarama akışı, araç kurulumu, kayıt/geçmiş ve rapor üretimi sonraki geliştirme aşamalarındadır. Geliştirme aşamaları ve test durumları [durum sayfasında](docs/status.md), ajan çalışma kuralları [iş akışında](docs/agent-workflow.md) listelenir.
+```sh
+python3 -m http.server 18080 --bind 127.0.0.1
+```
+
+Diğer terminalde planlanan komut:
+
+```sh
+cargo +1.100.0 run --locked -- scan 127.0.0.1 --ports 18080,18081 --profile quick --yes
+```
+
+Canlı taramada tek IPv4 hedefi ve açıkça belirtilen portlar kullanılacak; etkileşimsiz çalıştırma için `--yes` gerekecek. Serbest Nmap argümanları aktarılmayacak. Bu komut mevcut main'de henüz çalışır bir tarama başlatmaz.
+
+## Geçmiş ve raporlar
+
+`mergen scans list`, `mergen scans show <scan-id>` ve `mergen report <scan-id> --format json` kayıtlı raporlarla kullanılabilir. `--data-dir` veri dizinini seçer. Varsayılan yol, `XDG_DATA_HOME/mergen`; `XDG_DATA_HOME` ayarlı değilse `$HOME/.local/share/mergen` olur. Dizin ve veritabanı yerel kullanıcıya özel izinlerle oluşturulur. Rapor şeması `schema_version: 1`'dir; dosyaya rapor yazma mevcut dosyanın üzerine yazmaz. Entegrasyon tamamlanana kadar main üzerinden yeni tarama kaydı üretilmez.
+
+CLI, kapsam ve rapor sınırları [sözleşmelerde](docs/contracts.md), aşama ve doğrulama durumu [durum sayfasında](docs/status.md) açıklanır.
