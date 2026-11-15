@@ -3,11 +3,20 @@ use crate::{
     report::check_version,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 use std::{
+    ffi::CString,
+    fmt::Write as _,
     fs::{self, DirBuilder, File, OpenOptions},
-    io,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    path::Path,
+    io::{self, Read},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        },
+    },
+    path::{Component, Path},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -16,9 +25,12 @@ const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RECOVERY_TIMESTAMP_JSON_BYTES: usize = 64;
 // "interrupted" adds four bytes and a timestamp replaces at least two bytes.
 const RECOVERY_BYTES_PER_RUNNING_RECORD: usize = MAX_RECOVERY_TIMESTAMP_JSON_BYTES + 2;
+const RECOVERY_BYTES_PER_PENDING_HASH: usize = 62; // null becomes a quoted 64-digit hash.
+const MAX_RECOVERED_EVIDENCE_BYTES: u64 = 8 * 1024 * 1024;
 
 pub struct Store {
     db: Connection,
+    directory: File,
     _writer_lock: File,
 }
 
@@ -29,8 +41,12 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        let dir = fs::symlink_metadata(directory)?;
-        if !dir.is_dir() || dir.permissions().mode() & 0o077 != 0 {
+        let directory_fd = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(directory)?;
+        let dir = directory_fd.metadata()?;
+        if dir.permissions().mode() & 0o077 != 0 {
             return Err("data directory must be a private directory".into());
         }
 
@@ -54,6 +70,7 @@ impl Store {
         }
         Ok(Self {
             db,
+            directory: directory_fd,
             _writer_lock: writer_lock,
         })
     }
@@ -66,9 +83,15 @@ impl Store {
                 .iter()
                 .filter(|task| matches!(task.status, TaskStatus::Running))
                 .count();
-        if running_records
-            > (MAX_SNAPSHOT_BYTES - snapshot.len()) / RECOVERY_BYTES_PER_RUNNING_RECORD
-        {
+        let pending_hashes = report
+            .evidence
+            .iter()
+            .filter(|evidence| evidence.sha256.is_none())
+            .count();
+        let headroom = running_records
+            .saturating_mul(RECOVERY_BYTES_PER_RUNNING_RECORD)
+            .saturating_add(pending_hashes.saturating_mul(RECOVERY_BYTES_PER_PENDING_HASH));
+        if headroom > MAX_SNAPSHOT_BYTES - snapshot.len() {
             return Err("report snapshot exceeds 16 MiB with recovery space reserved".into());
         }
         // A single statement replaces the task and all linked evidence atomically.
@@ -124,6 +147,13 @@ impl Store {
                 }
                 for task in &mut report.tasks {
                     if matches!(task.status, TaskStatus::Running) {
+                        for evidence in &mut report.evidence {
+                            if evidence.task_id == task.id && evidence.sha256.is_none() {
+                                evidence.truncated = true;
+                                evidence.sha256 =
+                                    recover_hash(&self.directory, &report.scan.id, &evidence.path);
+                            }
+                        }
                         task.status = TaskStatus::Interrupted;
                         task.finished_at = Some(finished_at.to_owned());
                         changed = true;
@@ -143,6 +173,70 @@ impl Store {
         transaction.commit()?;
         Ok(recovered)
     }
+}
+
+fn recover_hash(directory: &File, scan_id: &str, path: &Path) -> Option<String> {
+    let mut components = path.components();
+    let (Some(Component::Normal(scan)), Some(Component::Normal(name)), None) =
+        (components.next(), components.next(), components.next())
+    else {
+        return None;
+    };
+    if scan != scan_id || !matches!(name.as_bytes(), b"nmap.stdout" | b"nmap.stderr") {
+        return None;
+    }
+    // Require the stored spelling to match the two components exactly.
+    if Path::new(scan).join(name).as_os_str() != path.as_os_str() {
+        return None;
+    }
+    let owner = directory.metadata().ok()?.uid();
+    let scan_dir = open_relative(directory, scan, libc::O_DIRECTORY)?;
+    let metadata = scan_dir.metadata().ok()?;
+    if metadata.uid() != owner || metadata.mode() & 0o077 != 0 {
+        return None;
+    }
+    let file = open_relative(&scan_dir, name, libc::O_NONBLOCK)?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file()
+        || metadata.uid() != owner
+        || metadata.mode() & 0o077 != 0
+        || metadata.nlink() != 1
+        || metadata.len() > MAX_RECOVERED_EVIDENCE_BYTES
+    {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    let mut bounded = file.take(MAX_RECOVERED_EVIDENCE_BYTES + 1);
+    let mut buffer = [0; 8192];
+    loop {
+        let read = bounded.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    if bounded.limit() == 0 {
+        return None;
+    }
+    let mut encoded = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(encoded, "{byte:02x}").expect("formatting into a String cannot fail");
+    }
+    Some(encoded)
+}
+
+fn open_relative(parent: &File, name: &std::ffi::OsStr, flags: libc::c_int) -> Option<File> {
+    let name = CString::new(name.as_bytes()).ok()?;
+    // SAFETY: The live parent descriptor and NUL-terminated name outlive the call.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | flags,
+        )
+    };
+    // SAFETY: A successful openat returns a new descriptor owned by the caller.
+    (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
 }
 
 fn private_file(path: &Path) -> io::Result<File> {
