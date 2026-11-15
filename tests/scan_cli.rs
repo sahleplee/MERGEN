@@ -156,6 +156,7 @@ fn nonzero_exit_retains_raw_stdout_and_stderr() {
     assert_eq!(report["scan"]["status"], "failed");
     assert_eq!(report["evidence"].as_array().unwrap().len(), 2);
     for item in report["evidence"].as_array().unwrap() {
+        assert_eq!(item["truncated"], false);
         let bytes = fs::read(data.join(item["path"].as_str().unwrap())).unwrap();
         assert_eq!(item["sha256"], hex(&bytes));
     }
@@ -185,7 +186,7 @@ fn malformed_or_truncated_xml_never_succeeds() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|item| item["truncated"] == true)
+            .all(|item| item["truncated"] == true)
     );
     assert!(report["observations"].as_array().unwrap().is_empty());
 }
@@ -197,9 +198,14 @@ fn timeout_saves_partial_failure() {
     let fake = fake_nmap(root.path(), "timeout");
     let output = run_scan(root.path(), &data, &fake, &["--task-timeout", "1"]);
     assert_eq!(status_code(&output), Some(3));
-    assert_eq!(
-        get_report(root.path(), &data, &fake, &output)["scan"]["status"],
-        "partial"
+    let report = get_report(root.path(), &data, &fake, &output);
+    assert_eq!(report["scan"]["status"], "partial");
+    assert!(
+        report["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["truncated"] == true)
     );
 }
 
@@ -298,9 +304,14 @@ fn sigint_saves_cancelled_scan_and_exits_130() {
     }
     let output = child.wait_with_output().unwrap();
     assert_eq!(status_code(&output), Some(130));
-    assert_eq!(
-        get_report(root.path(), &data, &fake, &output)["scan"]["status"],
-        "cancelled"
+    let report = get_report(root.path(), &data, &fake, &output);
+    assert_eq!(report["scan"]["status"], "cancelled");
+    assert!(
+        report["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["truncated"] == true)
     );
 }
 

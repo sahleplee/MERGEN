@@ -190,13 +190,19 @@ pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
     signal.abort();
     let (status, code, detail) = match outcome {
         Ok(outcome) => {
-            let stdout_evidence = evidence(&id, &task_id, &outcome.stdout);
+            let incomplete = matches!(
+                outcome.termination,
+                Termination::TimedOut | Termination::Cancelled | Termination::OutputLimit
+            );
+            let mut stdout_evidence = evidence(&id, &task_id, &outcome.stdout);
+            let mut stderr_evidence = evidence(&id, &task_id, &outcome.stderr);
+            if incomplete {
+                stdout_evidence.truncated = true;
+                stderr_evidence.truncated = true;
+            }
             let stdout_evidence_id = stdout_evidence.id.clone();
             replace_evidence(&mut report.evidence, stdout_evidence);
-            replace_evidence(
-                &mut report.evidence,
-                evidence(&id, &task_id, &outcome.stderr),
-            );
+            replace_evidence(&mut report.evidence, stderr_evidence);
             if outcome.termination == Termination::Cancelled {
                 (TaskStatus::Cancelled, 130, "cancelled".to_owned())
             } else if matches!(
