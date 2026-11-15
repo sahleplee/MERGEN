@@ -230,20 +230,23 @@ impl<'a> Parser<'a> {
             let protocol = attributes
                 .get("protocol")
                 .ok_or_else(|| ParseError::new("port element is missing protocol"))?;
-            if protocol == "tcp" {
-                if !self.expected_ports.contains(&number) {
-                    return Err(ParseError::new(format!(
-                        "Nmap XML contains out-of-scope TCP port {number}"
-                    )));
-                }
-                self.current_port = Some(PortRecord {
-                    number,
-                    state: None,
-                    service_count: 0,
-                    service: None,
-                });
-                self.explicit_ports.insert(number);
+            if protocol != "tcp" {
+                return Err(ParseError::new(format!(
+                    "Nmap XML contains unexpected protocol {protocol:?}; TCP is required"
+                )));
             }
+            if !self.expected_ports.contains(&number) {
+                return Err(ParseError::new(format!(
+                    "Nmap XML contains out-of-scope TCP port {number}"
+                )));
+            }
+            self.current_port = Some(PortRecord {
+                number,
+                state: None,
+                service_count: 0,
+                service: None,
+            });
+            self.explicit_ports.insert(number);
         } else if path_is(&self.stack, &[b"nmaprun", b"host", b"ports", b"port"])
             && name == b"state"
         {

@@ -117,13 +117,15 @@ fn accepts_closed_ports_summarized_by_extraports_and_rejects_incomplete_coverage
 
     for state in ["open", "open|filtered"] {
         let aggregated_open = xml(&format!(r#"<extraports state="{state}" count="1"/>"#));
-        assert!(parse_nmap_xml(
-            aggregated_open.as_bytes(),
-            TARGET,
-            &ports(&[8080]),
-            EVIDENCE
-        )
-        .is_err());
+        assert!(
+            parse_nmap_xml(
+                aggregated_open.as_bytes(),
+                TARGET,
+                &ports(&[8080]),
+                EVIDENCE
+            )
+            .is_err()
+        );
     }
 }
 
@@ -159,6 +161,16 @@ fn rejects_out_of_scope_address_and_tcp_port() {
 
     let outside_port = xml(&open_port(8081, ""));
     assert!(parse_nmap_xml(outside_port.as_bytes(), TARGET, &ports(&[8080]), EVIDENCE).is_err());
+}
+
+#[test]
+fn rejects_udp_and_unknown_protocol_port_elements() {
+    for protocol in ["udp", "sctp", "unknown"] {
+        let sample = xml(&format!(
+            r#"<port protocol="{protocol}" portid="8080"><state state="open"/></port>"#
+        ));
+        assert!(parse_nmap_xml(sample.as_bytes(), TARGET, &ports(&[8080]), EVIDENCE).is_err());
+    }
 }
 
 #[test]
