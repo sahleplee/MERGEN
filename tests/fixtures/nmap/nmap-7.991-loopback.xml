@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/share/nmap/nmap.xsl" type="text/xsl"?>
+<!-- Nmap 7.991 scan initiated Sat Nov 14 19:32:30 2026 as: /usr/lib/nmap/nmap -&#45;privileged -sT -Pn -n -sV -&#45;version-light -p 18080,18081 -oX /tmp/mergen-captured/nmap-7.991-loopback.xml 127.0.0.1 -->
+<nmaprun scanner="nmap" args="/usr/lib/nmap/nmap -&#45;privileged -sT -Pn -n -sV -&#45;version-light -p 18080,18081 -oX /tmp/mergen-captured/nmap-7.991-loopback.xml 127.0.0.1" start="1794673950" startstr="Sat Nov 14 19:32:30 2026" version="7.991" xmloutputversion="1.05">
+<scaninfo type="connect" protocol="tcp" numservices="2" services="18080-18081"/>
+<verbose level="0"/>
+<debugging level="0"/>
+<host starttime="1794673950" endtime="1794673956"><status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="127.0.0.1" addrtype="ipv4"/>
+<hostnames>
+</hostnames>
+<ports><port protocol="tcp" portid="18080"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="http" product="SimpleHTTPServer" version="0.6" extrainfo="Python 3.14.8" method="probed" conf="10"><cpe>cpe:/a:python:simplehttpserver:0.6</cpe></service></port>
+<port protocol="tcp" portid="18081"><state state="closed" reason="conn-refused" reason_ttl="0"/></port>
+</ports>
+<times srtt="20" rttvar="3754" to="100000"/>
+</host>
+<runstats><finished time="1794673956" timestr="Sat Nov 14 19:32:36 2026" summary="Nmap done at Sat Nov 14 19:32:36 2026; 1 IP address (1 host up) scanned in 6.19 seconds" elapsed="6.19" exit="success"/><hosts up="1" down="0" total="1"/>
+</runstats>
+</nmaprun>

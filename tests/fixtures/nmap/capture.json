@@ -1,0 +1,13 @@
+{
+  "provenance": "captured_loopback_wsl",
+  "tool": "nmap",
+  "tool_version": "7.991",
+  "target": "127.0.0.1",
+  "ports": [18080, 18081],
+  "command": "nmap -sT -Pn -n -sV --version-light -p 18080,18081 -oX <path> 127.0.0.1",
+  "source_description": "Root-captured loopback WSL run: Python SimpleHTTPServer on 127.0.0.1:18080 and closed 18081.",
+  "captured_at": "2026-11-14T19:32:30+03:00",
+  "fixture": "nmap-7.991-loopback.xml",
+  "fixture_sha256": "2da18ff93d5190385d9fbeebe84e89da1bc5379753b270a3e73b9d684f6df0c2",
+  "limitation": "Development fixture only; this does not qualify the PLAN.md target version 7.99 or establish Kali compatibility."
+}
