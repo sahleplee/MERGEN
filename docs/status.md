@@ -2,12 +2,14 @@
 
 P1 ve P2 WSL geliştirme kabulü geçti. P2, gerçek RustScan → Nmap akışında standart dışı HTTP/SSH portlarını tanımladı ve timeout'ta keşif kanıtını korudu. Tam Kali VM pilot kabulü P5'tedir. Geliştirme WSL'de, kullanıcı onayıyla yürütülüyor.
 
+P2 tabanına yalnız kullanıcının verdiği tek HTTP(S) URL'yi doğrulama eklendi. Bu dar teslimat yerel HTTP/TLS kabulünü geçti; tam P3 keşfi tamamlanmadı. Davranış ve güncel 92 testlik kontrol kaydı [URL notlarında](p3.md) tutulur.
+
 | Aşama | Durum | Kapsam |
 |---|---|---|
 | P0 — Sözleşmeler ve laboratuvar | Geliştirme kabulü tamamlandı | CLI/kapsam sözleşmeleri ve test verisi main'de. |
 | P1 — Açık portlarda Nmap servis tespiti | WSL geliştirme kabulü geçti | Tek IPv4 hedefi, açık port listesi, Nmap → parser → private evidence/SQLite geçmiş/schema 1 JSON. |
 | P2 — Port keşfi ve profiller | WSL geliştirme kabulü geçti | Gerçek RustScan → Nmap loopback, profil portları, bağımlılıklar, tekrar önleme, çoklu IPv4 hata testleri ve ortak Nmap hedef süresi. HTTP/web aşamaları çalışmaz. |
-| P3 — Web keşfi | Bekliyor | HTTP doğrulama, DNS sabitleme, Feroxbuster, soft-404 ve config izolasyonu. |
+| P3 — Web keşfi | Kısmi: yalnız verilen URL | Tek GET, hazırlıkta IPv4 seçimi ve rapor. Otomatik hedef/dizin keşfi, Feroxbuster, soft-404 ve recursion yok. |
 | P4 — Kurulum | Bekliyor | `doctor` ve onaylı `setup`. |
 | P5 — Pilot | Bekliyor | Kali VM'de art arda üç tekrar, performans ölçümü, kurulum ve lisans kabulü, paket; Windows desteği kabul edilmedi. |
 
@@ -21,7 +23,7 @@ Bir saniyelik timeout denemesi `partial` tarama, `failed` görev, sıfır gözle
 
 ## Sınırlar
 
-P2'nin güncel davranışı, otomasyon sonuçları ve kabul sınırları [P2 notlarında](p2.md) açıklanır. Yukarıdaki P1 ölçümleri tarihseldir: P2'de `--ports` önce RustScan'e verilen keşif kümesidir. `quick` ve `standard` yalnız ağ aşamalarını yürütür; HTTP/DNS/dizin keşfi, `doctor` ve `setup` henüz uygulanmadı.
+P2'nin davranışı ve kabul sınırları [P2 notlarında](p2.md) açıklanır. Yukarıdaki P1 ölçümleri tarihseldir: P2'de `--ports` önce RustScan'e verilen keşif kümesidir. Ağ taraması kendiliğinden HTTP isteği başlatmaz. Ayrı tek-URL doğrulaması [dar teslimatta](p3.md) vardır; otomatik web/dizin keşfi, `doctor` ve `setup` henüz uygulanmadı.
 
 P2'nin birleşik kodu üzerinde 83 test geçti; iki child-process helper harness tarafından `ignored` işaretlenir ve parent testler tarafından ayrıca çalıştırılır. Biçim kontrolü, tüm hedeflerde uyarısız Clippy ve build geçti. Bağımsız kabul; hedef hatası, iptal, hash'li kanıt kurtarma, seyrek Nmap gruplarında ortak hedef süresi ve doğrulanmamış `2.3.0` binary reddini kapsar.
 

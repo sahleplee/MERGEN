@@ -2,15 +2,21 @@
 
 ## Mevcut CLI
 
-`mergen scan <hedef> --profile <quick|standard> --dry-run` kapsamı, etkin portları, limitleri ve koşullu RustScan → Nmap görev planını JSON olarak gösterir; bağlantı veya araç süreci başlatmaz. Web/hostname kapsamını içeren önizleme canlı ağ akışının kullanılamadığını ve P3 gereksinimini gösterir.
+`mergen scan <hedef> --profile <quick|standard> --dry-run` kapsamı ve görev planını JSON olarak gösterir; bağlantı veya araç süreci başlatmaz. IPv4 ağ akışında koşullu RustScan → Nmap planı, tek tam HTTP(S) URL'de yalnız DNS hazırlığı ve bir GET gösterilir. Hostname-only veya karışık kapsam canlı URL doğrulamasına uygun sayılmaz.
 
 Canlı P2 taraması IPv4/CIDR kapsamındaki en çok 256 benzersiz hedefi sırayla işler. Web hedefi, hostname veya karışık web/ağ kapsamı reddedilir. Önce RustScan port keşfi, ardından yalnız bulunan portlarda Nmap servis tespiti yapılır. Geçerli sıfır-port keşfi Nmap görevi oluşturmaz. Araç argümanları MERGEN tarafından oluşturulur; serbest Nmap/RustScan argümanları kabul edilmez. TTY'de `--yes` yoksa tek onay ister; etkileşimsiz tarama `--yes` gerektirir. Araç varlığı ve sürümleri onaydan sonra denetlenir; izinli geliştirme sürümü değilse hedef taraması başlamaz.
 
 Nmap'in `-sT -Pn -n -sV --version-light` seçenekleri yalnız RustScan'in bulduğu TCP portlarında servis tespiti için kullanılır. `-sV` aktif prob gönderir; yalnız port numarası doğrulanmış servis kimliği sayılmaz. Nmap 7.991 önceki P1 WSL kabulünde kullanılmıştır; PLAN hedefi 7.99'un uyumluluğu doğrulanmamıştır. P2 davranışı ve gerçek RustScan kabulünün durumu [P2 notlarında](p2.md), XML parser sınırları [parser belgesinde](nmap-parser.md) bulunur.
 
-`quick`, sürümlenmiş ilk 1.000 portu; `standard`, 1–65535 TCP portunu keşfeder. `--ports` bu keşif kümesini değiştirir; P1'deki doğrudan Nmap anlamını taşımaz. P2 yalnız profillerin ağ aşamalarını yürütür. Aynı anda bir ağ görevi çalışır; RustScan bağlantı eşzamanlılığı 64'tür. Port keşfi hedef başına 1800, Nmap hedef başına toplam 600 saniye ile sınırlıdır; Nmap grupları aynı son zamanı paylaşır. Süre bitince başlamayan gruplar gerekçesiyle `skipped`, tarama `partial` / 3 olur; sonraki hedef sürer. `--task-timeout` 1–1800 saniye aralığındadır ve bu bütçeleri yalnız azaltır. HTTP doğrulama, DNS sabitleme, Feroxbuster, soft-404 ve config izolasyonu P3'tür. `--wordlist` yerel bir dosya gerektirir; `--http-rate` 1–5 istek/s aralığındadır. Canlı P2 taraması `--wordlist`, `--http-rate` ve `--insecure-tls` seçeneklerini reddeder. `doctor`, `setup` ve web taraması henüz uygulanmamıştır.
+`quick`, sürümlenmiş ilk 1.000 portu; `standard`, 1–65535 TCP portunu keşfeder. `--ports` bu keşif kümesini değiştirir; P1'deki doğrudan Nmap anlamını taşımaz. P2 yalnız profillerin ağ aşamalarını yürütür. Aynı anda bir ağ görevi çalışır; RustScan bağlantı eşzamanlılığı 64'tür. Port keşfi hedef başına 1800, Nmap hedef başına toplam 600 saniye ile sınırlıdır; Nmap grupları aynı son zamanı paylaşır. Süre bitince başlamayan gruplar gerekçesiyle `skipped`, tarama `partial` / 3 olur; sonraki hedef sürer. `--task-timeout` 1–1800 saniye aralığındadır ve bu bütçeleri yalnız azaltır. Ağ taraması kendiliğinden HTTP veya dizin keşfi başlatmaz. Canlı ağ taraması `--wordlist`, `--http-rate` ve `--insecure-tls` seçeneklerini reddeder. `doctor`, `setup` ve otomatik web keşfi henüz uygulanmamıştır.
 
 Başarılı tarama 0, tamamen başarısız çalışma 1, geçersiz girdi/önkoşul 2, karışık başarı veya timeout/çıktı sınırında kısmi tarama 3, SIGINT iptali 130 döndürür. Hatalı görev yalnız bağımlı işleri engeller; bağımsız IP'ler sürer. Depolama hatası yeni işleri durdurur ve önceki sonuçları korur.
+
+## Tek tam URL
+
+Ağ hedefi içermeyen, tam olarak bir HTTP(S) URL `--ports` olmadan doğrulanır. Bare hostname, çoklu URL ve karışık ağ/web kapsamı reddedilir. Yalnız verilen URL'ye bir GET yapılır; redirect, link, ek hedef veya dizin takip edilmez. `--wordlist` ve `--http-rate` canlı çalışmada desteklenmez. Varsayılan TLS güveni sistem CA kaynaklarıdır; ortamın sertifika dosyaları bunu değiştirmez. Açık `--insecure-tls` seçimi rapora yazılır.
+
+Sürüm önkontrolünden sonra DNS hazırlığı ve GET ortak en çok 30 saniye sürer; `--task-timeout` bunu yalnız azaltır. Seçilen tek izinli IPv4 curl'e sabitlenir; HTTP Host/TLS SNI korunur ve IPv6 fallback yoktur. `quick` başarılı HTTP doğrulamasında 0, `standard` uygulanmayan dizin aşamasını gerekçeli `skipped` kaydedip 3 döndürür. HTTP durum kodu tek başına güvenlik bulgusu değildir. Bu ara teslimatın sınırları ve kanıtları [URL notlarındadır](p3.md).
 
 ## Kapsam
 
@@ -18,7 +24,7 @@ Başarılı tarama 0, tamamen başarısız çalışma 1, geçersiz girdi/önkoş
 
 Her gerçek görev başlamadan önce hedef ve göreve sabitlenen IP saklanan izin ve hariç tutmalarla karşılaştırılmalıdır; yeni DNS cevabı, yönlendirme veya hostname gözlemi kapsamı genişletmez.
 
-`--ports` virgülle ayrılmış 1–65535 portlarını alır; sıfır reddedilir ve tekrarlar ayıklanır. `--wordlist` yerel dosya yoludur. Web ayarları ilgili P3 akışı tamamlanana kadar web görevi başlatmaz.
+`--ports` virgülle ayrılmış 1–65535 portlarını alır; sıfır reddedilir ve tekrarlar ayıklanır. `--wordlist` yerel dosya yoludur ancak canlı çalışmada desteklenmez; `--http-rate` de bu teslimatta reddedilir. `--insecure-tls` yalnız tek tam URL doğrulamasında kullanılabilir.
 
 ## Yerel geçmiş, kanıt ve rapor
 
