@@ -198,6 +198,29 @@ fn has_discovery(report: &Value, target: &str) -> bool {
 }
 
 #[test]
+fn unqualified_binary_reporting_230_never_starts_target_work() {
+    let lab = Lab::new("success", "success");
+    let program = lab.root.path().join("bin/rustscan");
+    let script = fs::read_to_string(&program)
+        .unwrap()
+        .replace("rustscan 2.4.1", "rustscan 2.3.0");
+    fs::write(&program, script).unwrap();
+    let output = lab.scan(&[]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    for target in [A, B] {
+        assert_eq!(lab.calls("rustscan", target), 0);
+        assert_eq!(lab.calls("nmap", target), 0);
+    }
+    assert!(!fs::read_dir(&lab.data).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("scan-")
+    }));
+}
+
+#[test]
 fn duplicate_discovery_runs_one_dependent_task_and_preserves_both_targets() {
     let lab = Lab::new("success", "success");
     let output = lab.scan(&[]).output().unwrap();
