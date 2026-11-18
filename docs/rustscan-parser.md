@@ -119,6 +119,33 @@ global config, package source or package installation was changed by these tests
 The standard `1-65535` argument is unit-tested; the real range test deliberately
 used two loopback ports, not a full 65,535-port network scan.
 
-Integrated MERGEN end-to-end acceptance for this exact binary is tracked
-separately. Full Kali VM and PLAN's Nmap 7.99 acceptance remain pending; the
-available development Nmap is 7.991.
+## Integrated development acceptance
+
+Integration commit `8fef05a` was built and tested with the same installed
+RustScan identity and Nmap 7.991. A loopback scan with the explicit authorized
+ports `12222,18080,18081` and 30-second task budgets completed as `scan-wS18Qn`
+with process exit 0 in 6.294 seconds. RustScan found 12222 and 18080; only these
+two ports reached Nmap. Nmap identified `ssh` on 12222 and `http` on 18080 with
+`method: probed`; no observation or service was invented for 18081. There were
+two tasks and four raw evidence records. Task dependencies, source evidence,
+observation references and all file hashes were verified. The SQLite snapshot,
+history detail and exported JSON matched; history listing matched the scan.
+The reloaded report preserved executable `/usr/bin/rustscan`, reported version
+`2.3.0`, and the package/digest qualification in discovery `Task.detail`.
+
+With a one-second task budget, `scan-AnSYHh` ended `partial`, process exit 3,
+in 1.129 seconds. Discovery succeeded and retained its two open-port
+observations; Nmap timed out without producing service observations. Its raw
+stdout/stderr remained hashed and explicitly truncated. Reload and export
+again matched the SQLite snapshot. The inner process exit codes were captured
+directly by the test harness, independently of the outer command wrapper.
+Temporary HTTP/SSH listeners were terminated and verified absent after testing.
+
+Runtime SQLite, reports, logs and verification summary were retained only under
+`/tmp/mergen-p2-e2e-t8n6nxv7`, not committed as fixtures. The integration binary's
+SHA-256 was `10a90025622962c22f5c76d8aefd1a1de704ccb9ae9d04f86f94b061f49dcf5d`.
+An initial harness assertion incorrectly disallowed the expected timeout
+truncation flag; correcting that expectation required no product change.
+Full Kali VM and PLAN's Nmap 7.99 acceptance remain pending. No full-port
+network scan, remote target scan, package installation or P5 pilot claim is
+part of this development acceptance.

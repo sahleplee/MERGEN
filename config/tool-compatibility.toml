@@ -1,4 +1,4 @@
-# PLAN.md'deki hedeflerdir; Kali'de kurulum veya birlikte çalışma testi yapılmadı.
+# PLAN.md targets; qualified WSL development builds are recorded separately below.
 schema_version = 1
 qualification = "pending"
 platform = "Kali Linux x86_64"
@@ -19,6 +19,7 @@ development_reported_version = "2.3.0"
 development_binary_sha256 = "09c357563970f1dbdcc63157adf529c2742ad3621abe7cae62e8930f38e1f274"
 development_binary_identity = "Only this digest plus reported_version 2.3.0; not a general 2.3.0 allowlist or security signature"
 development_capture = "tests/fixtures/rustscan/captured-kali-2.4.1/provenance.json"
+development_qualification = "Passed loopback discovery -> Nmap 7.991 -> SQLite -> JSON, plus real Nmap timeout; full VM pilot remains pending"
 
 [[tools]]
 name = "nmap"
