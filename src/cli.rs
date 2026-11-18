@@ -143,7 +143,10 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
             }
             if !dry_run {
                 if wordlist.is_some() || http_rate.is_some() || insecure_tls {
-                    return Err((2, "--wordlist, --http-rate, and --insecure-tls are not supported by P1 live scans".into()));
+                    return Err((
+                        2,
+                        "--wordlist, --http-rate, and --insecure-tls require P3 web modules".into(),
+                    ));
                 }
                 let data_directory = history_directory(data_dir)?;
                 let options = ScanOptions {
@@ -151,23 +154,26 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                     profile,
                     ports: ports.iter().map(|port| port.get()).collect(),
                     timeout: std::time::Duration::from_secs(u64::from(
-                        limits.service_detection_seconds,
+                        task_timeout.unwrap_or(limits.port_discovery_seconds),
                     )),
                     insecure_tls,
                     data_directory: data_directory.clone(),
                 };
-                let target = scan::validate(&options).map_err(|error| (2, error))?;
-                let args = scan::preview_args(target, &options.ports);
+                scan::validate(&options).map_err(|error| (2, error))?;
+                let effective_ports = scan::discovery_ports(profile, &options.ports);
+                let args: Vec<_> = options
+                    .scope
+                    .network
+                    .iter()
+                    .map(|target| scan::preview_args(*target, &effective_ports))
+                    .collect();
                 let program = scan::preview_program();
                 println!(
-                    "P1 limited scan: target={target}, ports={}, timeout={}s, argv={} {}, mode=explicit-port Nmap service detection only",
-                    options
-                        .ports
-                        .iter()
-                        .map(u16::to_string)
-                        .collect::<Vec<_>>()
-                        .join(","),
+                    "P2 scan: targets={}, discovery_ports={}, discovery_timeout={}s, service_timeout={}s, active_network_tasks=1, rustscan_connection_concurrency=64, argv={} {}, mode=RustScan discovery then Nmap on discovered ports; web modules require P3",
+                    options.scope.network.len(),
+                    effective_ports.len(),
                     options.timeout.as_secs(),
+                    limits.service_detection_seconds,
                     serde_json::to_string(&program).unwrap_or_else(|_| "\"nmap\"".into()),
                     serde_json::to_string(&args).unwrap_or_else(|_| "[]".into())
                 );
@@ -193,38 +199,38 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                     Err(error) => Err(error),
                 };
             }
-            let p1_available = scope.network.len() == 1
+            let p2_available = !scope.network.is_empty()
                 && scope.web.is_empty()
-                && !ports.is_empty()
                 && wordlist.is_none()
                 && http_rate.is_none()
                 && !insecure_tls;
-            let preview_argv = scope
+            let effective_ports =
+                scan::discovery_ports(profile, &ports.iter().map(|port| port.get()).collect());
+            let preview_argv: Vec<_> = scope
                 .network
                 .iter()
-                .next()
-                .map(|target| {
-                    scan::preview_args(*target, &ports.iter().map(|port| port.get()).collect())
-                })
-                .unwrap_or_default();
+                .map(|target| scan::preview_args(*target, &effective_ports))
+                .collect();
             let preview = json!({
-                "stage": if p1_available { "P1 development" } else { "P0" },
+                "stage": "P2 development",
                 "scope": scope,
                 "profile": profile,
                 "limits": limits,
                 "port_override": ports,
                 "wordlist_override": wordlist,
                 "insecure_tls": insecure_tls,
-                "execution_available": p1_available,
-                "available_module": if p1_available { json!("nmap_service_detection") } else { serde_json::Value::Null },
-                "execution_limit": if p1_available { "explicit-port Nmap service detection only; port/web discovery not yet available" } else { "P0 dry-run plan" },
-                "runtime_checks": if p1_available { json!("Nmap presence and development version checked only after confirmation") } else { serde_json::Value::Null },
-                "argv_preview": if p1_available { json!(preview_argv) } else { serde_json::Value::Null },
+                "discovery_port_count": effective_ports.len(),
+                "active_network_tasks": 1,
+                "execution_available": p2_available,
+                "available_modules": ["rustscan_port_discovery", "nmap_service_detection"],
+                "execution_limit": "IPv4 RustScan discovery followed by Nmap only on discovered ports; web scopes require P3",
+                "runtime_checks": "RustScan and Nmap presence and supported versions checked only after confirmation",
+                "argv_preview": preview_argv,
                 "planned_stages": {
                     "port_discovery": !scope.network.is_empty(),
                     "service_detection": "requires discovered TCP ports",
-                    "http_verification": "requires web scope and an authorized web target",
-                    "directory_discovery": limits.directory_depth.map(|_| "requires verified HTTP"),
+                    "http_verification": "unavailable until P3",
+                    "directory_discovery": "unavailable until P3",
                 },
             });
             println!("{preview:#}");

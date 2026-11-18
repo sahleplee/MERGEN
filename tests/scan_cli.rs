@@ -40,6 +40,9 @@ fn fake_nmap(root: &Path, mode: &str) -> FakeNmap {
     let path = bin.join("nmap");
     fs::write(&path, script).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    let rustscan = bin.join("rustscan");
+    fs::write(&rustscan, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'rustscan 2.4.1\\n'; else printf '127.0.0.1 -> [18080,18081]\\n'; fi\n").unwrap();
+    fs::set_permissions(&rustscan, fs::Permissions::from_mode(0o700)).unwrap();
     FakeNmap { path: bin, marker }
 }
 
@@ -128,13 +131,13 @@ fn successful_scan_links_inventory_to_hashed_xml_evidence() {
     assert_eq!(report["scan"]["status"], "completed");
     assert_eq!(
         report["scan"]["modules"],
-        serde_json::json!(["nmap_service_detection"])
+        serde_json::json!(["rustscan_port_discovery", "nmap_service_detection"])
     );
     assert_eq!(
-        report["tasks"][0]["reason"],
-        "explicit-port Nmap service detection only; port/web discovery not yet available"
+        report["tasks"][1]["dependencies"][0],
+        report["tasks"][0]["id"]
     );
-    assert_eq!(report["observations"].as_array().unwrap().len(), 2);
+    assert_eq!(report["observations"].as_array().unwrap().len(), 4);
     for observation in report["observations"].as_array().unwrap() {
         let id = observation["evidence_id"].as_str().unwrap();
         let item = evidence(&report, id);
@@ -151,10 +154,10 @@ fn nonzero_exit_retains_raw_stdout_and_stderr() {
     let data = root.path().join("history");
     let fake = fake_nmap(root.path(), "nonzero");
     let output = run_scan(root.path(), &data, &fake, &[]);
-    assert_eq!(status_code(&output), Some(1));
+    assert_eq!(status_code(&output), Some(3));
     let report = get_report(root.path(), &data, &fake, &output);
-    assert_eq!(report["scan"]["status"], "failed");
-    assert_eq!(report["evidence"].as_array().unwrap().len(), 2);
+    assert_eq!(report["scan"]["status"], "partial");
+    assert_eq!(report["evidence"].as_array().unwrap().len(), 4);
     for item in report["evidence"].as_array().unwrap() {
         assert_eq!(item["truncated"], false);
         let bytes = fs::read(data.join(item["path"].as_str().unwrap())).unwrap();
@@ -168,10 +171,10 @@ fn malformed_or_truncated_xml_never_succeeds() {
     let data = root.path().join("history");
     let fake = fake_nmap(root.path(), "badxml");
     let output = run_scan(root.path(), &data, &fake, &[]);
-    assert_eq!(status_code(&output), Some(1));
+    assert_eq!(status_code(&output), Some(3));
     assert_eq!(
         get_report(root.path(), &data, &fake, &output)["scan"]["status"],
-        "failed"
+        "partial"
     );
 
     let root2 = TempDir::new().unwrap();
@@ -186,9 +189,10 @@ fn malformed_or_truncated_xml_never_succeeds() {
             .as_array()
             .unwrap()
             .iter()
+            .filter(|item| item["path"].as_str().unwrap().contains("-nmap."))
             .all(|item| item["truncated"] == true)
     );
-    assert!(report["observations"].as_array().unwrap().is_empty());
+    assert_eq!(report["observations"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -205,6 +209,7 @@ fn timeout_saves_partial_failure() {
             .as_array()
             .unwrap()
             .iter()
+            .filter(|item| item["path"].as_str().unwrap().contains("-nmap."))
             .all(|item| item["truncated"] == true)
     );
 }
@@ -241,10 +246,15 @@ fn consent_scope_and_dry_run_rejections_leave_history_uncreated() {
     .unwrap();
     assert_eq!(status_code(&no_yes), Some(2));
     assert!(!data.exists());
-    let missing_ports = command(root.path(), &data, &fake, &["scan", "127.0.0.1", "--yes"])
-        .output()
-        .unwrap();
-    assert_eq!(status_code(&missing_ports), Some(2));
+    let missing_ports = command(
+        root.path(),
+        &data,
+        &fake,
+        &["scan", "127.0.0.1", "--dry-run"],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(status_code(&missing_ports), Some(0));
     let web = command(
         root.path(),
         &data,
@@ -265,10 +275,10 @@ fn consent_scope_and_dry_run_rejections_leave_history_uncreated() {
     assert_eq!(status_code(&dry), Some(0));
     let preview: Value = serde_json::from_slice(&dry.stdout).unwrap();
     assert_eq!(preview["execution_available"], true);
-    assert_eq!(preview["available_module"], "nmap_service_detection");
+    assert_eq!(preview["available_modules"][0], "rustscan_port_discovery");
     assert_eq!(
         preview["runtime_checks"],
-        "Nmap presence and development version checked only after confirmation"
+        "RustScan and Nmap presence and supported versions checked only after confirmation"
     );
     assert!(!data.exists());
     assert!(!fake.marker.exists());
@@ -311,6 +321,7 @@ fn sigint_saves_cancelled_scan_and_exits_130() {
             .as_array()
             .unwrap()
             .iter()
+            .filter(|item| item["path"].as_str().unwrap().contains("-nmap."))
             .all(|item| item["truncated"] == true)
     );
 }
