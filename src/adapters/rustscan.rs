@@ -2,6 +2,9 @@ use crate::model::{Observation, Profile};
 use std::{collections::BTreeSet, ffi::OsString, fmt, net::Ipv4Addr, num::NonZeroU16};
 
 pub const SUPPORTED_VERSION: &str = "2.4.1";
+pub const QUALIFIED_KALI_REPORTED_VERSION: &str = "2.3.0";
+pub const QUALIFIED_KALI_SHA256: &str =
+    "09c357563970f1dbdcc63157adf529c2742ad3621abe7cae62e8930f38e1f274";
 pub const TOP1000: &str = include_str!("../../config/rustscan-2.4.1-top1000.txt");
 
 #[derive(Debug, PartialEq, Eq)]
@@ -109,6 +112,12 @@ pub fn parse_version(bytes: &[u8]) -> Option<String> {
 
 pub fn validate_version(version: &str) -> bool {
     version == SUPPORTED_VERSION
+}
+
+pub fn validate_binary(version: &str, sha256: Option<&str>) -> bool {
+    // Upstream release 2.4.1 retains Cargo's 2.3.0 banner; qualify only this tested Kali build.
+    validate_version(version)
+        || (version == QUALIFIED_KALI_REPORTED_VERSION && sha256 == Some(QUALIFIED_KALI_SHA256))
 }
 
 /// Parse only after a successful exit with complete stdout/stderr capture.

@@ -1,0 +1,4 @@
+rustscan
+2.4.1-0kali1
+amd64
+install ok installed

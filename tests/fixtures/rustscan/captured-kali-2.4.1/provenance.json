@@ -1,0 +1,205 @@
+{
+  "capture_date": "2026-11-18",
+  "qualification": "direct loopback behavior captured; integrated MERGEN acceptance tracked separately",
+  "upstream_release": "2.4.1",
+  "upstream_commit": "b9d5cee67ae16db92ec6ab5ba3bd9c40a281a803",
+  "upstream_cargo_url": "https://github.com/bee-san/RustScan/blob/b9d5cee67ae16db92ec6ab5ba3bd9c40a281a803/Cargo.toml",
+  "upstream_input_url": "https://github.com/bee-san/RustScan/blob/b9d5cee67ae16db92ec6ab5ba3bd9c40a281a803/src/input.rs",
+  "kali_changelog_url": "https://gitlab.com/kalilinux/packages/rustscan/-/blob/kali/master/debian/changelog",
+  "identity_note": "Release 2.4.1 declares Cargo version 2.3.0. Digest identifies the compatibility-tested build, not a security signature. Package archive was not cached for independent authentication.",
+  "package_release": "2.4.1-0kali1",
+  "reported_version": "2.3.0",
+  "binary_path": "/usr/bin/rustscan",
+  "binary_sha256": "09c357563970f1dbdcc63157adf529c2742ad3621abe7cae62e8930f38e1f274",
+  "independent_inventory": [
+    {
+      "address": "127.0.0.1",
+      "port": 12222,
+      "connect_success": true,
+      "banner": "SSH-2.0-OpenSSH_10.6p1 Debian-1"
+    },
+    {
+      "address": "127.0.0.1",
+      "port": 18080,
+      "connect_success": true,
+      "status": "HTTP/1.0 200 OK"
+    },
+    {
+      "address": "127.0.0.1",
+      "port": 18081,
+      "connect_success": false
+    }
+  ],
+  "temporary_listeners_cleaned_up": true,
+  "commands": [
+    {
+      "name": "version",
+      "argv": [
+        "/usr/bin/rustscan",
+        "--version"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "23d020f77db8201ae37681dd2653fa88082348731b86e237ca5f9255a0ca1ac7",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "package",
+      "argv": [
+        "dpkg-query",
+        "-W",
+        "-f=${Package}\n${Version}\n${Architecture}\n${Status}\n",
+        "rustscan"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "72bd40931e62ce5234ecf1c88e86bbe503d8ad2b2be58314e20aaea166714e6f",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "package-verify",
+      "argv": [
+        "dpkg",
+        "-V",
+        "rustscan"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "policy",
+      "argv": [
+        "apt-cache",
+        "policy",
+        "rustscan"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "4a87caaf4d5e44ec468811c5ab091271f2749f3863217dbb020874bad2a2cbcd",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "help",
+      "argv": [
+        "/usr/bin/rustscan",
+        "--help"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "1e788b366a9480c3012a230057068346761a878214108d39d673f1ebeed48151",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "platform",
+      "argv": [
+        "uname",
+        "-srmo"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "51380b5a9a68f5589e362a07fac235169052bea0af4fca1c32dc217ca5381b93",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "open-sparse",
+      "argv": [
+        "/usr/bin/rustscan",
+        "--greppable",
+        "--scripts",
+        "none",
+        "--no-config",
+        "--config-path",
+        "/dev/null",
+        "--batch-size",
+        "64",
+        "--addresses",
+        "127.0.0.1",
+        "--ports",
+        "12222,18080,18081"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "c33e7e9a2d98c6a14540820093b6c7bcfc22666ec1502dfa5e1575defc54631a",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "open-repeated-ports",
+      "argv": [
+        "/usr/bin/rustscan",
+        "--greppable",
+        "--scripts",
+        "none",
+        "--no-config",
+        "--config-path",
+        "/dev/null",
+        "--batch-size",
+        "64",
+        "--addresses",
+        "127.0.0.1",
+        "--ports",
+        "12222",
+        "--ports",
+        "18080,18081"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "c33e7e9a2d98c6a14540820093b6c7bcfc22666ec1502dfa5e1575defc54631a",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "open-range",
+      "argv": [
+        "/usr/bin/rustscan",
+        "--greppable",
+        "--scripts",
+        "none",
+        "--no-config",
+        "--config-path",
+        "/dev/null",
+        "--batch-size",
+        "64",
+        "--addresses",
+        "127.0.0.1",
+        "--range",
+        "18080-18081"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "ae5e2efcf06466654096cf0db2bdad8096e50338730c5642e9d7efd6ad982d5c",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "empty",
+      "argv": [
+        "/usr/bin/rustscan",
+        "--greppable",
+        "--scripts",
+        "none",
+        "--no-config",
+        "--config-path",
+        "/dev/null",
+        "--batch-size",
+        "64",
+        "--addresses",
+        "127.0.0.1",
+        "--ports",
+        "18081"
+      ],
+      "exit_code": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "invalid-home-control",
+      "argv": [
+        "/usr/bin/rustscan",
+        "--greppable",
+        "--scripts",
+        "none",
+        "--no-config",
+        "--batch-size",
+        "64",
+        "--addresses",
+        "127.0.0.1",
+        "--ports",
+        "18081"
+      ],
+      "exit_code": 1,
+      "stdout_sha256": "3e857c9db82dc571de4ba7826af9817cc9a01c90d0b0752eac70556f0d9e2724",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ]
+}

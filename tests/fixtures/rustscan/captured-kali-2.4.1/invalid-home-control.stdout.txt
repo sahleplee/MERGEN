@@ -1,0 +1,8 @@
+Found TOML parse error at line 1, column 6
+  |
+1 | this is deliberately invalid TOML = [
+  |      ^
+expected `.`, `=`
+ in configuration file.
+Aborting scan.
+

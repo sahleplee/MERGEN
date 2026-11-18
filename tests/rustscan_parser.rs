@@ -104,6 +104,65 @@ fn version_gate_requires_exact_supported_upstream_version() {
 }
 
 #[test]
+fn kali_release_241_requires_both_reported_version_and_qualified_binary_digest() {
+    let version = rustscan::parse_version(include_bytes!(
+        "fixtures/rustscan/captured-kali-2.4.1/version.stdout.txt"
+    ))
+    .unwrap();
+    assert!(!rustscan::validate_version(&version));
+    assert!(rustscan::validate_binary(
+        &version,
+        Some(rustscan::QUALIFIED_KALI_SHA256)
+    ));
+    assert!(!rustscan::validate_binary(&version, None));
+    assert!(!rustscan::validate_binary(&version, Some("wrong digest")));
+    assert!(!rustscan::validate_binary(
+        "2.5.0",
+        Some(rustscan::QUALIFIED_KALI_SHA256)
+    ));
+    assert!(rustscan::validate_binary("2.4.1", None));
+}
+
+#[test]
+fn captured_kali_loopback_outputs_match_independent_listener_inventory() {
+    let target = Ipv4Addr::LOCALHOST;
+    let expected = ports(&[12222, 18080, 18081]);
+    for raw in [
+        include_bytes!("fixtures/rustscan/captured-kali-2.4.1/open-sparse.stdout.txt").as_slice(),
+        include_bytes!("fixtures/rustscan/captured-kali-2.4.1/open-repeated-ports.stdout.txt"),
+    ] {
+        let observed = rustscan::parse_output(raw, target, &expected, "captured").unwrap();
+        assert_eq!(observed.len(), 2);
+        for (observation, expected_port) in observed.iter().zip([12222, 18080]) {
+            assert!(
+                matches!(observation, Observation::OpenTcpPort {port, ..} if port.get() == expected_port)
+            );
+        }
+    }
+    assert_eq!(
+        rustscan::parse_output(
+            include_bytes!("fixtures/rustscan/captured-kali-2.4.1/open-range.stdout.txt"),
+            target,
+            &ports(&[18080, 18081]),
+            "captured"
+        )
+        .unwrap()
+        .len(),
+        1
+    );
+    assert!(
+        rustscan::parse_output(
+            include_bytes!("fixtures/rustscan/captured-kali-2.4.1/empty.stdout.txt"),
+            target,
+            &ports(&[18081]),
+            "captured"
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
+#[test]
 fn quick_list_is_pinned_to_upstream_241_and_standard_covers_tcp() {
     let quick = rustscan::ports(Profile::Quick, &BTreeSet::new());
     assert_eq!(quick.len(), 1000);

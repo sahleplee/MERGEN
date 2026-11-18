@@ -1,0 +1,7 @@
+rustscan:
+  Installed: 2.4.1-0kali1
+  Candidate: 2.4.1-0kali1
+  Version table:
+ *** 2.4.1-0kali1 500
+        500 http://http.kali.org/kali kali-rolling/main amd64 Packages
+        100 /var/lib/dpkg/status
