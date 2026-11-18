@@ -49,9 +49,10 @@ per-argument length limit without adding a port outside the authorized set.
 The parser accepts one newline-terminated record for exactly the expected IPv4
 and a subset of the requested TCP ports. It emits only open-port observations
 with the supplied evidence ID. Unknown output, other addresses/ports, duplicate
-records/ports, malformed data, incomplete lines and invalid UTF-8 are errors;
-no partial observations escape a parse failure. Empty stdout means zero open
-ports only after the caller proves normal exit 0, complete output capture and
+records, malformed data, incomplete lines and invalid UTF-8 are errors;
+repeated authorized ports in one record normalize to one observation.
+No partial observations escape a parse failure. Empty stdout means no open-port
+observations only after the caller proves normal exit 0, complete output capture and
 empty stderr.
 
 RustScan's format has no completion marker. The parser cannot detect external

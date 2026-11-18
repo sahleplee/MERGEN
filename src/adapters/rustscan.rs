@@ -155,9 +155,7 @@ pub fn parse_output(
                 "RustScan output contains an unexpected TCP port".into(),
             ));
         }
-        if !found.insert(port) {
-            return Err(ParseError("duplicate RustScan TCP port".into()));
-        }
+        found.insert(port);
     }
     Ok(found
         .into_iter()

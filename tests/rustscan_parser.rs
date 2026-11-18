@@ -50,7 +50,6 @@ fn rejects_malformed_out_of_scope_and_truncated_output_atomically() {
         "192.0.2.10 -> [+80]\n",
         "192.0.2.10 -> [080]\n",
         "192.0.2.10 -> [80,]\n",
-        "192.0.2.10 -> [80,80]\n",
         "192.0.2.10 -> [80, 443]\n",
         "192.0.2.10 -> [80]",
         "192.0.2.10 -> [80\n",
@@ -74,6 +73,14 @@ fn requires_valid_parser_contract_even_for_empty_stdout() {
         assert!(rustscan::parse_output(b"", TARGET, &expected, "raw-1").is_err());
     }
     assert!(rustscan::parse_output(b"", TARGET, &ports(&[80]), "").is_err());
+}
+
+#[test]
+fn repeated_authorized_ports_produce_one_observation() {
+    let observations =
+        rustscan::parse_output(b"192.0.2.10 -> [80,80]\n", TARGET, &ports(&[80]), "raw-1").unwrap();
+    assert_eq!(observations.len(), 1);
+    assert!(matches!(observations[0], Observation::OpenTcpPort {port, ..} if port.get() == 80));
 }
 
 #[test]
