@@ -51,15 +51,17 @@ and a subset of the requested TCP ports. It emits only open-port observations
 with the supplied evidence ID. Unknown output, other addresses/ports, duplicate
 records/ports, malformed data, incomplete lines and invalid UTF-8 are errors;
 no partial observations escape a parse failure. Empty stdout means zero open
-ports only after the caller proves normal exit 0 and complete output capture.
+ports only after the caller proves normal exit 0, complete output capture and
+empty stderr.
 
 RustScan's format has no completion marker. The parser cannot detect external
 truncation to empty bytes or a complete line by itself. Runner cancellation,
 timeout, nonzero exit and truncation must therefore prevent successful parse
-acceptance. Stderr is retained as raw evidence by the caller; this parser does
-not claim an empty stdout plus an arbitrary diagnostic is a verified empty
-scan. Logging environment variables may affect stderr and must not be mistaken
-for greppable records.
+acceptance. The caller must treat any nonempty RustScan stderr as a failed or
+partial discovery, retaining both raw files as evidence. The pinned greppable
+macros emit no warnings; arbitrary diagnostics cannot prove an empty scan.
+`RUST_LOG` can cause env_logger to emit stderr even on otherwise successful
+execution; this conservatively fails discovery rather than interpreting logs.
 
 ## Fixture provenance and local package status (2026-11-18)
 
