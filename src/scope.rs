@@ -46,7 +46,15 @@ enum Target {
 impl Scope {
     pub fn permits_explicit_url(&self, url: &Url, address: Ipv4Addr) -> bool {
         let value = WebTarget::Url(url.as_str().into());
-        self.web.contains(&value)
+        (self.web.contains(&value)
+            || self.web.iter().any(|allowed| {
+                matches!(allowed, WebTarget::Url(base) if Url::parse(base).is_ok_and(|base| {
+                    base.origin() == url.origin()
+                        && base.path() != "/"
+                        && !base.path().ends_with("//")
+                        && base.path().strip_suffix('/') == Some(url.path())
+                }))
+            }))
             && matches!(parse_target(url.as_str()), Ok(Target::Web(WebTarget::Url(_))))
             && !matches!(url.host(), Some(Host::Ipv4(ip)) if ip != address)
             && !self.excluded.iter().any(|excluded| {
