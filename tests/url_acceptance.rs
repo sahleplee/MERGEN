@@ -468,6 +468,9 @@ fn self_signed_tls_requires_explicit_choice_and_preserves_hostname_and_sni() {
     let url = format!("https://localhost:{}/app/", origin.port);
     let rejected = lab
         .command(&["scan", &url, "--profile", "quick", "--yes"])
+        .env("CURL_CA_BUNDLE", origin.root.path().join("certificate.pem"))
+        .env("SSL_CERT_FILE", origin.root.path().join("certificate.pem"))
+        .env("SSL_CERT_DIR", origin.root.path())
         .output()
         .unwrap();
     assert!(
