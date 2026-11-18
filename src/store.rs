@@ -9,6 +9,7 @@ use std::{
     fmt::Write as _,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read},
+    net::Ipv4Addr,
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{
@@ -182,7 +183,7 @@ fn recover_hash(directory: &File, scan_id: &str, path: &Path) -> Option<String> 
     else {
         return None;
     };
-    if scan != scan_id || !matches!(name.as_bytes(), b"nmap.stdout" | b"nmap.stderr") {
+    if scan != scan_id || !recovery_evidence_name(name) {
         return None;
     }
     // Require the stored spelling to match the two components exactly.
@@ -223,6 +224,36 @@ fn recover_hash(directory: &File, scan_id: &str, path: &Path) -> Option<String> 
         write!(encoded, "{byte:02x}").expect("formatting into a String cannot fail");
     }
     Some(encoded)
+}
+
+fn recovery_evidence_name(name: &std::ffi::OsStr) -> bool {
+    if matches!(name.as_bytes(), b"nmap.stdout" | b"nmap.stderr") {
+        return true;
+    }
+    let Some((address, tool_stream)) = name.to_str().and_then(|name| name.split_once('-')) else {
+        return false;
+    };
+    if !address
+        .parse::<Ipv4Addr>()
+        .is_ok_and(|ip| ip.to_string() == address)
+    {
+        return false;
+    }
+    if matches!(
+        tool_stream,
+        "rustscan.stdout" | "rustscan.stderr" | "nmap.stdout" | "nmap.stderr"
+    ) {
+        return true;
+    }
+    let Some(batch) = tool_stream.strip_prefix("nmap-").and_then(|name| {
+        name.strip_suffix(".stdout")
+            .or_else(|| name.strip_suffix(".stderr"))
+    }) else {
+        return false;
+    };
+    batch
+        .parse::<u8>()
+        .is_ok_and(|number| (1..=66).contains(&number) && number.to_string() == batch)
 }
 
 fn open_relative(parent: &File, name: &std::ffi::OsStr, flags: libc::c_int) -> Option<File> {

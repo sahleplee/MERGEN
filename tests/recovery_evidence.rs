@@ -7,7 +7,7 @@ use mergen::{
 };
 use std::{
     fs::{self, DirBuilder, OpenOptions},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
 
@@ -94,6 +94,172 @@ fn recovery_hashes_an_existing_partial_file_and_preserves_links() {
         evidence.sha256.as_deref(),
         Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     );
+}
+
+#[test]
+fn recovery_hashes_both_p2_tools_and_streams_without_changing_completed_work() {
+    use std::io::Write;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let mut store = Store::open(&root).unwrap();
+    private_dir(&root.join("partial"));
+    let mut snapshot = report("partial", "partial/192.0.2.10-rustscan.stdout".into());
+    snapshot.evidence.clear();
+    for tool_stream in [
+        "rustscan.stdout",
+        "rustscan.stderr",
+        "nmap.stdout",
+        "nmap.stderr",
+        "nmap-1.stdout",
+        "nmap-66.stderr",
+    ] {
+        let path = PathBuf::from(format!("partial/192.0.2.10-{tool_stream}"));
+        private_file(&root.join(&path)).write_all(b"abc").unwrap();
+        snapshot.evidence.push(Evidence {
+            id: tool_stream.into(),
+            task_id: "task".into(),
+            path,
+            sha256: None,
+            location: None,
+            truncated: false,
+        });
+    }
+    let mut completed = report("unused", PathBuf::new()).tasks.remove(0);
+    completed.id = "completed".into();
+    completed.status = TaskStatus::Succeeded;
+    completed.finished_at = Some(FINISHED.into());
+    snapshot.tasks.push(completed);
+    snapshot.evidence.push(Evidence {
+        id: "completed-evidence".into(),
+        task_id: "completed".into(),
+        path: "partial/192.0.2.11-nmap.stdout".into(),
+        sha256: Some("previous-hash".into()),
+        location: None,
+        truncated: false,
+    });
+    store.save(&snapshot).unwrap();
+    assert_eq!(store.recover_interrupted(FINISHED).unwrap(), 1);
+    assert_eq!(store.recover_interrupted(FINISHED).unwrap(), 0);
+    let recovered = store.load("partial").unwrap().unwrap();
+    assert!(matches!(recovered.tasks[0].status, TaskStatus::Interrupted));
+    assert!(matches!(recovered.tasks[1].status, TaskStatus::Succeeded));
+    for evidence in &recovered.evidence[..6] {
+        assert_eq!(
+            evidence.sha256.as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert!(evidence.truncated);
+    }
+    assert_eq!(
+        recovered.evidence[6].sha256.as_deref(),
+        Some("previous-hash")
+    );
+    assert!(!recovered.evidence[6].truncated);
+}
+
+#[test]
+fn p2_recovery_rejects_noncanonical_and_unrecognized_artifact_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let mut store = Store::open(&root).unwrap();
+    for (index, name) in [
+        "192.000.2.10-rustscan.stdout",
+        "192.0.2-rustscan.stdout",
+        "192.0.2.256-rustscan.stdout",
+        "::1-rustscan.stdout",
+        "example.test-rustscan.stdout",
+        "192.0.2.10-feroxbuster.stdout",
+        "192.0.2.10-nmap.xml",
+        "192.0.2.10-rustscan.stdout.extra",
+        "192.0.2.10-rustscan-stdout",
+        "rustscan.stdout",
+        "192.0.2.10-nmap-0.stdout",
+        "192.0.2.10-nmap-67.stderr",
+        "192.0.2.10-nmap-01.stdout",
+        "192.0.2.10-nmap-1.xml",
+        "192.0.2.10-rustscan-1.stdout",
+        "192.0.2.10-nmap-1-2.stdout",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("invalid-{index}");
+        private_dir(&root.join(&id));
+        let path = PathBuf::from(&id).join(name);
+        private_file(&root.join(&path));
+        store.save(&report(&id, path)).unwrap();
+        assert_eq!(store.recover_interrupted(FINISHED).unwrap(), 1);
+        assert!(
+            store.load(&id).unwrap().unwrap().evidence[0]
+                .sha256
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn p2_recovery_keeps_path_file_permission_and_size_boundaries() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let mut store = Store::open(&root).unwrap();
+    let name = "192.0.2.10-rustscan.stdout";
+    let outside = temp.path().join("outside");
+    private_dir(&outside);
+    private_file(&outside.join(name));
+    symlink(&outside, root.join("symlink-dir")).unwrap();
+    for id in [
+        "symlink-file",
+        "large",
+        "public-file",
+        "public-dir",
+        "hardlink",
+        "directory",
+        "wrong-scan",
+        "noncanonical-path",
+    ] {
+        private_dir(&root.join(id));
+    }
+    symlink(outside.join(name), root.join("symlink-file").join(name)).unwrap();
+    private_file(&root.join("large").join(name))
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    private_file(&root.join("public-file").join(name));
+    fs::set_permissions(
+        root.join("public-file").join(name),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    private_file(&root.join("public-dir").join(name));
+    fs::set_permissions(root.join("public-dir"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::hard_link(outside.join(name), root.join("hardlink").join(name)).unwrap();
+    private_dir(&root.join("directory").join(name));
+    private_file(&root.join("wrong-scan").join(name));
+    private_file(&root.join("noncanonical-path").join(name));
+    for (id, path) in [
+        ("missing", PathBuf::from("missing").join(name)),
+        ("absolute", outside.join(name)),
+        ("traversal", PathBuf::from("../outside").join(name)),
+        ("symlink-dir", PathBuf::from("symlink-dir").join(name)),
+        ("symlink-file", PathBuf::from("symlink-file").join(name)),
+        ("large", PathBuf::from("large").join(name)),
+        ("public-file", PathBuf::from("public-file").join(name)),
+        ("public-dir", PathBuf::from("public-dir").join(name)),
+        ("hardlink", PathBuf::from("hardlink").join(name)),
+        ("directory", PathBuf::from("directory").join(name)),
+        ("scan-id-mismatch", PathBuf::from("wrong-scan").join(name)),
+        (
+            "noncanonical-path",
+            PathBuf::from(format!("noncanonical-path//{name}")),
+        ),
+    ] {
+        store.save(&report(id, path)).unwrap();
+        assert_eq!(store.recover_interrupted(FINISHED).unwrap(), 1);
+        let recovered = store.load(id).unwrap().unwrap();
+        assert!(matches!(recovered.tasks[0].status, TaskStatus::Interrupted));
+        assert!(recovered.evidence[0].sha256.is_none(), "{id}");
+        assert!(recovered.evidence[0].truncated);
+    }
 }
 
 #[test]
