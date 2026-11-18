@@ -18,7 +18,7 @@ use std::{
     net::Ipv4Addr,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tempfile::Builder;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -174,9 +174,10 @@ async fn execute_confirmed(
                 label: &discovery_label,
                 module: "rustscan_port_discovery",
                 dependency: None,
-                timeout: Duration::from_secs(u64::from(
-                    options.profile.limits().port_discovery_seconds.min(timeout),
-                )),
+                deadline: Instant::now()
+                    + Duration::from_secs(u64::from(
+                        options.profile.limits().port_discovery_seconds.min(timeout),
+                    )),
             },
             cancel.clone(),
         )
@@ -218,6 +219,8 @@ async fn execute_confirmed(
         }
         let dependency = report.tasks[index].id.clone();
         let batches = service_batches(&discovered);
+        let service_deadline = Instant::now()
+            + Duration::from_secs(u64::from(report.scan.limits.service_detection_seconds));
         for (batch_index, ports) in batches.iter().enumerate() {
             if *cancel.borrow() {
                 codes.push(130);
@@ -240,13 +243,7 @@ async fn execute_confirmed(
                     label: &nmap_label,
                     module: "nmap_service_detection",
                     dependency: Some((dependency.clone(), discovery_evidence.clone())),
-                    timeout: Duration::from_secs(u64::from(
-                        options
-                            .profile
-                            .limits()
-                            .service_detection_seconds
-                            .min(timeout),
-                    )),
+                    deadline: service_deadline,
                 },
                 cancel.clone(),
             )
@@ -313,7 +310,7 @@ struct Stage<'a> {
     label: &'a str,
     module: &'a str,
     dependency: Option<(String, String)>,
-    timeout: Duration,
+    deadline: Instant,
 }
 
 async fn run_stage(
@@ -331,7 +328,7 @@ async fn run_stage(
         label,
         module,
         dependency,
-        timeout,
+        deadline,
     } = stage;
     let task_id = format!("{}-{label}", report.scan.id);
     let (dependencies, source_evidence_ids) = dependency
@@ -363,6 +360,9 @@ async fn run_stage(
             adapter_version: env!("CARGO_PKG_VERSION").into(),
         }),
     });
+    if remaining_timeout(deadline, Instant::now()).is_none() {
+        return skip_stage(report, store, index, label);
+    }
     for stream in ["stdout", "stderr"] {
         let filename = format!("{label}.{stream}");
         report.evidence.push(Evidence {
@@ -375,6 +375,12 @@ async fn run_stage(
         });
     }
     store.save(report).map_err(storage_error)?;
+    let Some(timeout) = remaining_timeout(deadline, Instant::now()) else {
+        report
+            .evidence
+            .retain(|evidence| evidence.task_id != task_id);
+        return skip_stage(report, store, index, label);
+    };
     println!("task {label}: running");
     let started = std::time::Instant::now();
     let result = runner::run(
@@ -457,6 +463,26 @@ async fn run_stage(
     Ok(StageResult { index, bytes, code })
 }
 
+fn skip_stage(
+    report: &mut Report,
+    store: &mut Store,
+    index: usize,
+    label: &str,
+) -> Result<StageResult, ScanError> {
+    let task = &mut report.tasks[index];
+    task.status = TaskStatus::Skipped;
+    task.started_at = None;
+    task.finished_at = Some(timestamp()?);
+    task.detail = Some("per-target time budget exhausted before this batch started".into());
+    store.save(report).map_err(storage_error)?;
+    println!("task {label}: skipped (per-target time budget exhausted)");
+    Ok(StageResult {
+        index,
+        bytes: None,
+        code: 3,
+    })
+}
+
 fn retained_hash(path: &Path) -> Option<String> {
     let file = fs::OpenOptions::new()
         .read(true)
@@ -480,6 +506,9 @@ fn retained_hash(path: &Path) -> Option<String> {
 }
 
 fn finish_task(report: &mut Report, index: usize, code: u8) -> Result<(), ScanError> {
+    if matches!(report.tasks[index].status, TaskStatus::Skipped) {
+        return Ok(());
+    }
     report.tasks[index].status = match code {
         0 => TaskStatus::Succeeded,
         130 => TaskStatus::Cancelled,
@@ -487,6 +516,12 @@ fn finish_task(report: &mut Report, index: usize, code: u8) -> Result<(), ScanEr
     };
     report.tasks[index].finished_at = Some(timestamp()?);
     Ok(())
+}
+
+fn remaining_timeout(deadline: Instant, now: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(now)
+        .filter(|remaining| !remaining.is_zero())
 }
 
 fn aggregate_code(codes: &[u8]) -> u8 {
@@ -619,9 +654,29 @@ fn open_store(directory: &Path) -> Result<Store, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{aggregate_code, service_batches};
+    use super::{aggregate_code, remaining_timeout, service_batches};
     use crate::adapters::rustscan::port_ranges;
-    use std::collections::BTreeSet;
+    use std::{
+        collections::BTreeSet,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn service_batches_share_one_deadline() {
+        let started = Instant::now();
+        let budget = Duration::from_secs(600);
+        let deadline = started + budget;
+        assert_eq!(remaining_timeout(deadline, started), Some(budget));
+        assert_eq!(
+            remaining_timeout(deadline, started + Duration::from_secs(599)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(remaining_timeout(deadline, deadline), None);
+        assert_eq!(
+            remaining_timeout(deadline, deadline + Duration::from_nanos(1)),
+            None
+        );
+    }
     #[test]
     fn aggregate_keeps_partial_and_cancelled_results() {
         assert_eq!(aggregate_code(&[0, 0]), 0);

@@ -215,6 +215,119 @@ fn timeout_saves_partial_failure() {
 }
 
 #[test]
+fn service_batches_share_target_budget_and_keep_independent_targets_running() {
+    let root = TempDir::new().unwrap();
+    let data = root.path().join("history");
+    let fake = fake_nmap(root.path(), "success");
+    let ports = (1..=24_001)
+        .step_by(2)
+        .map(|port| port.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    fs::write(root.path().join("ports"), &ports).unwrap();
+    fs::write(
+        root.path().join("scope.toml"),
+        "allow = [\"127.0.0.1\", \"127.0.0.2\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        fake.path.join("rustscan"),
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'rustscan 2.4.1\n'; exit 0; fi
+for arg do
+  case "$arg" in 127.0.0.1|127.0.0.2) target="$arg" ;; esac
+done
+case "$target" in
+127.0.0.1) printf '127.0.0.1 -> ['; cat '{root}/ports'; printf ']\n' ;;
+127.0.0.2) printf '127.0.0.2 -> [18081]\n' ;;
+*) exit 91 ;;
+esac
+"#,
+            root = root.path().display()
+        ),
+    )
+    .unwrap();
+    fs::write(fake.path.join("nmap"), format!(r#"#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'Nmap version 7.991\n'; exit 0; fi
+for arg do target="$arg"; done
+printf '%s\n' "$target" >> '{root}/calls'
+case "$target:$7" in
+127.0.0.1:1,*) sleep 0.3; port=1; extra='<extraports state="closed" count="999"/>' ;;
+127.0.0.1:*) sleep 5; exit 92 ;;
+127.0.0.2:18081) port=18081; extra='' ;;
+*) exit 93 ;;
+esac
+printf '<nmaprun scanner="nmap" version="7.991"><host><address addr="%s" addrtype="ipv4"/><ports>%s<port protocol="tcp" portid="%s"><state state="open"/><service name="http" method="probed"/></port></ports></host><runstats><finished exit="success"/><hosts up="1" down="0" total="1"/></runstats></nmaprun>\n' "$target" "$extra" "$port"
+"#, root = root.path().display())).unwrap();
+    let output = command(
+        root.path(),
+        &data,
+        &fake,
+        &[
+            "scan",
+            "--scope",
+            "scope.toml",
+            "--task-timeout",
+            "2",
+            "--yes",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(
+        status_code(&output),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = get_report(root.path(), &data, &fake, &output);
+    assert_eq!(report["scan"]["status"], "partial");
+    assert_eq!(
+        fs::read_to_string(root.path().join("calls"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["127.0.0.1", "127.0.0.1", "127.0.0.2"]
+    );
+    let tasks = report["tasks"].as_array().unwrap();
+    let first: Vec<_> = tasks
+        .iter()
+        .filter(|task| task["target"] == "127.0.0.1" && task["module"] == "nmap_service_detection")
+        .collect();
+    assert_eq!(first[0]["status"], "succeeded");
+    assert_eq!(first[1]["status"], "failed");
+    assert!(first[1]["detail"].as_str().unwrap().contains("TimedOut"));
+    assert!(first.len() > 2);
+    for task in &first[2..] {
+        assert_eq!(task["status"], "skipped");
+        assert!(task["started_at"].is_null());
+        assert!(
+            task["detail"]
+                .as_str()
+                .unwrap()
+                .contains("time budget exhausted")
+        );
+        assert_eq!(task["dependencies"][0], tasks[0]["id"]);
+        assert!(!task["source_evidence_ids"].as_array().unwrap().is_empty());
+        assert!(
+            !report["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|evidence| evidence["task_id"] == task["id"])
+        );
+    }
+    for (target, port) in [("127.0.0.1", 1), ("127.0.0.2", 18081)] {
+        assert!(report["observations"].as_array().unwrap().iter().any(
+            |observation| observation["kind"] == "service"
+                && observation["address"] == target
+                && observation["port"] == port
+        ));
+    }
+}
+
+#[test]
 fn unsupported_version_never_invokes_target_and_never_creates_scan_artifacts() {
     let root = TempDir::new().unwrap();
     let data = root.path().join("history");
