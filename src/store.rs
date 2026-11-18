@@ -227,7 +227,16 @@ fn recover_hash(directory: &File, scan_id: &str, path: &Path) -> Option<String> 
 }
 
 fn recovery_evidence_name(name: &std::ffi::OsStr) -> bool {
-    if matches!(name.as_bytes(), b"nmap.stdout" | b"nmap.stderr") {
+    if matches!(
+        name.as_bytes(),
+        b"nmap.stdout"
+            | b"nmap.stderr"
+            | b"web-dns.json"
+            | b"web-dns.stdout"
+            | b"web-dns.stderr"
+            | b"web-http.stdout"
+            | b"web-http.stderr"
+    ) {
         return true;
     }
     let Some((address, tool_stream)) = name.to_str().and_then(|name| name.split_once('-')) else {

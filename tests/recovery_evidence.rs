@@ -199,6 +199,40 @@ fn p2_recovery_rejects_noncanonical_and_unrecognized_artifact_names() {
 }
 
 #[test]
+fn url_recovery_accepts_only_the_exact_bounded_web_artifact_names() {
+    use std::io::Write;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let mut store = Store::open(&root).unwrap();
+    for (index, name) in [
+        "web-dns.json",
+        "web-dns.stdout",
+        "web-dns.stderr",
+        "web-http.stdout",
+        "web-http.stderr",
+        "web-http.json",
+        "web-http-1.stdout",
+        "web-dns.json.extra",
+        "web-dns-1.stdout",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("web-{index}");
+        private_dir(&root.join(&id));
+        let path = PathBuf::from(&id).join(name);
+        private_file(&root.join(&path)).write_all(b"abc").unwrap();
+        store.save(&report(&id, path)).unwrap();
+        assert_eq!(store.recover_interrupted(FINISHED).unwrap(), 1);
+        let recovered = store.load(&id).unwrap().unwrap();
+        let evidence = &recovered.evidence[0];
+        assert!(evidence.truncated);
+        assert_eq!(evidence.sha256.is_some(), index < 5, "{name}");
+    }
+}
+
+#[test]
 fn p2_recovery_keeps_path_file_permission_and_size_boundaries() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
