@@ -373,16 +373,22 @@ async fn execute_url_confirmed(
     let url = url::Url::parse(value).expect("validated URL");
     let host = url.host_str().expect("validated URL host").to_owned();
     let getent = if matches!(url.host(), Some(url::Host::Domain(_))) {
-        Some(
-            find_program("getent")
-                .and_then(|path| fs::canonicalize(path).ok())
-                .ok_or_else(|| {
-                    (
-                        2,
-                        "getent is required to prepare an IPv4 address for a hostname URL".into(),
-                    )
-                })?,
-        )
+        let program = find_program("getent")
+            .and_then(|path| fs::canonicalize(path).ok())
+            .ok_or_else(|| {
+                (
+                    2,
+                    "getent is required to prepare an IPv4 address for a hostname URL".into(),
+                )
+            })?;
+        let version = tool_version(&program, cancel.clone(), &["--version"]).await?;
+        let version = std::str::from_utf8(&version)
+            .ok()
+            .and_then(|text| text.lines().next())
+            .filter(|line| line.starts_with("getent "))
+            .ok_or_else(|| (2, "unrecognized system getent version".into()))?
+            .to_owned();
+        Some((program, version))
     } else {
         None
     };
@@ -428,7 +434,7 @@ async fn execute_url_confirmed(
     let mut codes = Vec::new();
     let mut addresses = BTreeSet::new();
     let mut dns_code = 0;
-    if let Some(getent) = getent {
+    if let Some((getent, version)) = getent {
         let result = run_stage(
             &mut report,
             store,
@@ -436,7 +442,7 @@ async fn execute_url_confirmed(
             Stage {
                 program: &getent,
                 args: vec!["ahostsv4".into(), host.clone().into()],
-                version: "system glibc NSS resolver",
+                version: &version,
                 target: host.clone(),
                 label: "web-dns",
                 module: "dns_preparation",
