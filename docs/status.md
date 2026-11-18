@@ -1,12 +1,12 @@
 # Geliştirme durumu
 
-P1 WSL geliştirme kabulü geçti. Tam Kali VM pilot kabulü P5'te bekliyor; P5'teki tekrar üretilebilirlik, performans, kurulum, lisans ve platform kabul testleri tamamlandı iddiası yoktur. Geliştirme WSL'de, kullanıcı onayıyla yürütülüyor.
+P1 ve P2 WSL geliştirme kabulü geçti. P2, gerçek RustScan → Nmap akışında standart dışı HTTP/SSH portlarını tanımladı ve timeout'ta keşif kanıtını korudu. Tam Kali VM pilot kabulü P5'tedir. Geliştirme WSL'de, kullanıcı onayıyla yürütülüyor.
 
 | Aşama | Durum | Kapsam |
 |---|---|---|
 | P0 — Sözleşmeler ve laboratuvar | Geliştirme kabulü tamamlandı | CLI/kapsam sözleşmeleri ve test verisi main'de. |
 | P1 — Açık portlarda Nmap servis tespiti | WSL geliştirme kabulü geçti | Tek IPv4 hedefi, açık port listesi, Nmap → parser → private evidence/SQLite geçmiş/schema 1 JSON. |
-| P2 — Port keşfi ve profiller | Bekliyor | RustScan keşfi; `quick`/`standard` full scan davranışı. |
+| P2 — Port keşfi ve profiller | WSL geliştirme kabulü geçti | Gerçek RustScan → Nmap loopback, profil portları, bağımlılıklar, tekrar önleme, çoklu IPv4 hata testleri ve ortak Nmap hedef süresi. HTTP/web aşamaları çalışmaz. |
 | P3 — Web keşfi | Bekliyor | HTTP doğrulama, DNS sabitleme, Feroxbuster, soft-404 ve config izolasyonu. |
 | P4 — Kurulum | Bekliyor | `doctor` ve onaylı `setup`. |
 | P5 — Pilot | Bekliyor | Kali VM'de art arda üç tekrar, performans ölçümü, kurulum ve lisans kabulü, paket; Windows desteği kabul edilmedi. |
@@ -21,6 +21,10 @@ Bir saniyelik timeout denemesi `partial` tarama, `failed` görev, sıfır gözle
 
 ## Sınırlar
 
-P1 yalnızca açıkça verilen TCP portlarda Nmap servis tespiti yapar. Port keşfi yoktur; `quick`/`standard` limitleri henüz full scan yürütmez. `doctor`, `setup`, RustScan ve web keşfi uygulanmamıştır. Nmap 7.991 geliştirme sürümü WSL kabulinde kullanıldı; PLAN hedefi 7.99 için uyumluluk henüz doğrulanmadı. WSL kabulü, Kali VM veya profesyonel dağıtım pilotu değildir.
+P2'nin güncel davranışı, otomasyon sonuçları ve kabul sınırları [P2 notlarında](p2.md) açıklanır. Yukarıdaki P1 ölçümleri tarihseldir: P2'de `--ports` önce RustScan'e verilen keşif kümesidir. `quick` ve `standard` yalnız ağ aşamalarını yürütür; HTTP/DNS/dizin keşfi, `doctor` ve `setup` henüz uygulanmadı.
+
+P2'nin birleşik kodu üzerinde 83 test geçti; iki child-process helper harness tarafından `ignored` işaretlenir ve parent testler tarafından ayrıca çalıştırılır. Biçim kontrolü, tüm hedeflerde uyarısız Clippy ve build geçti. Bağımsız kabul; hedef hatası, iptal, hash'li kanıt kurtarma, seyrek Nmap gruplarında ortak hedef süresi ve doğrulanmamış `2.3.0` binary reddini kapsar.
+
+İlk RustScan kurulumu ağ filtresinde durdu; kullanıcı daha sonra Kali paketini kurdu. Paket sürümü `2.4.1-0kali1`, aracın bildirdiği `2.3.0` sürümü upstream sürüm `2.4.1` kaynaklarındaki Cargo sürümünden gelir. Yalnız bu bildirim ve ölçülmüş Kali executable hash'i birlikte desteklenir; bu, build uyumluluk kimliğidir ve güvenlik imzası değildir. Gerçek araç loopback fixture'ları kaynak biçiminden türetilen fixture'lardan ayrıdır. 18 Kasım 2026'da gerçek RustScan → Nmap taraması 6,294 saniyede `completed` / 0, bir saniyelik sınır denemesi 1,129 saniyede `partial` / 3 verdi. SQLite, geçmiş, JSON ve ham kanıt hash'leri eşleşti; geçici dinleyiciler kapatıldı. Nmap 7.991 geliştirme sürümüdür; PLAN hedefi 7.99 için uyumluluk henüz doğrulanmadı. WSL geliştirme kontrolleri Kali VM veya profesyonel dağıtım pilotu değildir.
 
 Yerel veri dizini ve rapor kuralları [CLI sözleşmelerinde](contracts.md); süreç sınırları ve descendant garantisinin kapsamı [runner notlarında](runner.md) açıklanır.
