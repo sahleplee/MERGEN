@@ -120,6 +120,9 @@ fn successful_scan_links_inventory_to_hashed_xml_evidence() {
     let root = TempDir::new().unwrap();
     let data = root.path().join("history");
     let fake = fake_nmap(root.path(), "success");
+    let real_rustscan = root.path().join("rustscan-real");
+    fs::rename(fake.path.join("rustscan"), &real_rustscan).unwrap();
+    std::os::unix::fs::symlink(&real_rustscan, fake.path.join("rustscan")).unwrap();
     let output = run_scan(root.path(), &data, &fake, &[]);
     assert_eq!(
         status_code(&output),
@@ -128,6 +131,11 @@ fn successful_scan_links_inventory_to_hashed_xml_evidence() {
         String::from_utf8_lossy(&output.stderr)
     );
     let report = get_report(root.path(), &data, &fake, &output);
+    assert_eq!(
+        report["tasks"][0]["execution"]["executable"],
+        fs::canonicalize(real_rustscan).unwrap().to_str().unwrap()
+    );
+    assert_eq!(report["tasks"][0]["execution"]["tool_version"], "2.4.1");
     assert_eq!(report["scan"]["status"], "completed");
     assert_eq!(
         report["scan"]["modules"],
@@ -336,6 +344,26 @@ fn unsupported_version_never_invokes_target_and_never_creates_scan_artifacts() {
     assert_eq!(status_code(&output), Some(2));
     assert!(!fake.marker.exists());
     assert!(!fs::read_dir(&data).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("scan-")
+    }));
+}
+
+#[test]
+fn unqualified_rustscan_banner_never_invokes_targets_or_creates_scan_artifacts() {
+    let root = TempDir::new().unwrap();
+    let data = root.path().join("history");
+    let fake = fake_nmap(root.path(), "success");
+    let discovery_marker = root.path().join("discovery-invoked");
+    fs::write(fake.path.join("rustscan"), format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'rustscan 2.3.0\\n'; exit 0; fi\nprintf invoked > '{}'\n", discovery_marker.display())).unwrap();
+    let output = run_scan(root.path(), &data, &fake, &[]);
+    assert_eq!(status_code(&output), Some(2));
+    assert!(!fake.marker.exists());
+    assert!(!discovery_marker.exists());
+    assert!(!fs::read_dir(data).unwrap().any(|entry| {
         entry
             .unwrap()
             .file_name()

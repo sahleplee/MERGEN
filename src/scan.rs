@@ -68,6 +68,8 @@ pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
             "rustscan is missing; install the supported Kali package before scanning".into(),
         )
     })?;
+    let rustscan_program = fs::canonicalize(rustscan_program)
+        .map_err(|error| (2, format!("cannot resolve rustscan executable: {error}")))?;
     let nmap_program =
         find_program("nmap").ok_or_else(|| (2, "nmap was not found on PATH".into()))?;
     let mut store = open_store(&options.data_directory).map_err(|error| (1, error))?;
@@ -99,15 +101,28 @@ async fn execute_confirmed(
     cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<u8, ScanError> {
     let rustscan_version = tool_version(&rustscan_program, cancel.clone()).await?;
-    if !rustscan::parse_version(&rustscan_version)
-        .is_some_and(|version| rustscan::validate_version(&version))
-    {
+    let rustscan_version = rustscan::parse_version(&rustscan_version).ok_or_else(|| {
+        (
+            2,
+            "unsupported RustScan version; no target scan was started".into(),
+        )
+    })?;
+    let rustscan_sha256 = if rustscan_version == rustscan::QUALIFIED_KALI_REPORTED_VERSION {
+        Some(executable_hash(&rustscan_program).map_err(|error| {
+            (
+                2,
+                format!("cannot verify RustScan executable identity: {error}"),
+            )
+        })?)
+    } else {
+        None
+    };
+    if !rustscan::validate_binary(&rustscan_version, rustscan_sha256.as_deref()) {
         return Err((
             2,
             "unsupported RustScan version; no target scan was started".into(),
         ));
     }
-    let rustscan_version = rustscan::parse_version(&rustscan_version).expect("validated version");
     let nmap_version = tool_version(&nmap_program, cancel.clone()).await?;
     let nmap_version = parse_nmap_version(&nmap_version)
         .filter(|version| nmap_development_versions().contains(version))
@@ -205,6 +220,10 @@ async fn execute_confirmed(
             None => discovery.code,
         };
         finish_task(&mut report, index, code)?;
+        if let Some(hash) = &rustscan_sha256 {
+            let detail = report.tasks[index].detail.get_or_insert_default();
+            detail.push_str(&format!("; qualified Kali package 2.4.1-0kali1 identity: reported {rustscan_version}, executable SHA-256 {hash}"));
+        }
         store.save(&report).map_err(storage_error)?;
         codes.push(code);
         if code == 130 {
@@ -505,6 +524,24 @@ fn retained_hash(path: &Path) -> Option<String> {
     )
 }
 
+fn executable_hash(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let size = file.read(&mut buffer)?;
+        if size == 0 {
+            break;
+        }
+        digest.update(&buffer[..size]);
+    }
+    Ok(digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
 fn finish_task(report: &mut Report, index: usize, code: u8) -> Result<(), ScanError> {
     if matches!(report.tasks[index].status, TaskStatus::Skipped) {
         return Ok(());
@@ -654,12 +691,27 @@ fn open_store(directory: &Path) -> Result<Store, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{aggregate_code, remaining_timeout, service_batches};
+    use super::{aggregate_code, executable_hash, remaining_timeout, service_batches};
     use crate::adapters::rustscan::port_ranges;
     use std::{
         collections::BTreeSet,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn executable_identity_hash_streams_the_complete_file() {
+        use sha2::{Digest, Sha256};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("executable");
+        let bytes = vec![0x42; 2 * 64 * 1024 + 1];
+        std::fs::write(&path, &bytes).unwrap();
+        let expected: String = Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(executable_hash(&path).unwrap(), expected);
+        assert!(executable_hash(&directory.path().join("missing")).is_err());
+    }
 
     #[test]
     fn service_batches_share_one_deadline() {
