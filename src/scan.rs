@@ -504,6 +504,17 @@ async fn execute_url_confirmed(
     }))
     .map_err(|error| (1, error.to_string()))?;
     let metadata_path = path.join("web-dns.json");
+    let dns_evidence = format!("{id}-web-dns-metadata");
+    let metadata_index = report.evidence.len();
+    report.evidence.push(Evidence {
+        id: dns_evidence.clone(),
+        task_id: report.tasks[0].id.clone(),
+        path: PathBuf::from(&id).join("web-dns.json"),
+        sha256: None,
+        location: None,
+        truncated: true,
+    });
+    store.save(&report).map_err(storage_error)?;
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -511,15 +522,11 @@ async fn execute_url_confirmed(
         .open(&metadata_path)
         .and_then(|mut file| std::io::Write::write_all(&mut file, &metadata))
         .map_err(|error| (1, error.to_string()))?;
-    let dns_evidence = format!("{id}-web-dns-metadata");
-    report.evidence.push(Evidence {
-        id: dns_evidence.clone(),
-        task_id: report.tasks[0].id.clone(),
-        path: PathBuf::from(&id).join("web-dns.json"),
-        sha256: retained_hash(&metadata_path),
-        location: None,
-        truncated: false,
-    });
+    report.evidence[metadata_index].sha256 = Some(
+        retained_hash(&metadata_path)
+            .ok_or_else(|| (1, "cannot hash retained DNS metadata".into()))?,
+    );
+    report.evidence[metadata_index].truncated = false;
     if dns_code == 0
         && let Some(address) = selected
     {
