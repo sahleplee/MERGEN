@@ -38,6 +38,7 @@ impl Lab {
                 r#"
 case "$mode:$target" in
   empty:192.0.2.10) exit 0 ;;
+  diagnostic:192.0.2.10) printf 'scanner could not inspect target' >&2; exit 0 ;;
   fail:192.0.2.10) printf 'discovery failed' >&2; exit 9 ;;
   malformed:192.0.2.10) printf 'not greppable output'; exit 0 ;;
   outside-ip:192.0.2.10) printf '192.0.2.99 -> [18080]\n'; exit 0 ;;
@@ -243,6 +244,38 @@ fn duplicate_discovery_runs_one_dependent_task_and_preserves_both_targets() {
         );
         assert_eq!(evidence["task_id"], task["dependencies"][0]);
     }
+}
+
+#[test]
+fn empty_stdout_with_a_diagnostic_is_not_a_verified_empty_discovery() {
+    let lab = Lab::new("diagnostic", "success");
+    let output = lab.scan(&[]).output().unwrap();
+    let report = lab.report(&output, 3, "partial");
+    assert_eq!(lab.calls("nmap", A), 0);
+    assert_eq!(services(&report, B), ["ssh"]);
+    assert!(
+        report["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["target"] == A && task["status"] == "failed")
+    );
+    let diagnostic = report["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            e["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("192.0.2.10-rustscan.stderr")
+        })
+        .unwrap();
+    assert_eq!(
+        fs::read(lab.data.join(diagnostic["path"].as_str().unwrap())).unwrap(),
+        b"scanner could not inspect target"
+    );
+    assert_eq!(diagnostic["truncated"], false);
 }
 
 #[test]
