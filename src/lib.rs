@@ -7,3 +7,4 @@ pub mod scan;
 pub mod scope;
 #[cfg(unix)]
 pub mod store;
+pub mod web;

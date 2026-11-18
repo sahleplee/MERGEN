@@ -44,6 +44,19 @@ enum Target {
 }
 
 impl Scope {
+    pub fn permits_explicit_url(&self, url: &Url, address: Ipv4Addr) -> bool {
+        let value = WebTarget::Url(url.as_str().into());
+        self.web.contains(&value)
+            && matches!(parse_target(url.as_str()), Ok(Target::Web(WebTarget::Url(_))))
+            && !matches!(url.host(), Some(Host::Ipv4(ip)) if ip != address)
+            && !self.excluded.iter().any(|excluded| {
+                parse_target(excluded).is_ok_and(|excluded| {
+                    matches!(&excluded, Target::Network(start, end) if (*start..=*end).contains(&u32::from(address)))
+                        || excludes_web(&excluded, &value)
+                })
+            })
+    }
+
     pub fn parse(target: Option<&str>, scope_toml: Option<&str>) -> Result<Self, ScopeError> {
         let mut file: ScopeFile = scope_toml
             .map(toml::from_str)

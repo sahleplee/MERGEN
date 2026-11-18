@@ -147,6 +147,23 @@ pub enum Observation {
         method: ServiceMethod,
         evidence_id: String,
     },
+    DnsResolution {
+        hostname: String,
+        addresses: Vec<Ipv4Addr>,
+        selected_address: Ipv4Addr,
+        resolved_at: String,
+        resolver: String,
+        evidence_id: String,
+    },
+    HttpResponse {
+        url: String,
+        address: Ipv4Addr,
+        status: u16,
+        location: Option<String>,
+        body_sha256: Option<String>,
+        body_complete: bool,
+        evidence_id: String,
+    },
 }
 
 pub const REPORT_SCHEMA_VERSION: u32 = 1;

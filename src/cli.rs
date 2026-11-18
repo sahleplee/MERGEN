@@ -141,11 +141,28 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                 limits.service_detection_seconds = limits.service_detection_seconds.min(timeout);
                 limits.directory_seconds = limits.directory_seconds.min(timeout);
             }
+            let explicit_url = scope.network.is_empty()
+                && scope.web.len() == 1
+                && matches!(scope.web.first(), Some(mergen::scope::WebTarget::Url(_)));
+            if dry_run && !scope.web.is_empty() {
+                let preview = json!({
+                    "stage": "explicit URL verification only",
+                    "scope": scope, "profile": profile, "limits": limits,
+                    "execution_available": explicit_url && ports.is_empty() && wordlist.is_none() && http_rate.is_none(),
+                    "available_modules": ["dns_preparation", "http_verification"],
+                    "http_request": "one GET to the exact supplied URL, pinned to one permitted IPv4; redirects, proxies and retries disabled",
+                    "insecure_tls": insecure_tls,
+                    "directory_discovery": "not implemented in this delivery; standard records a skipped task and partial result",
+                    "runtime_checks": "curl 8.22.0, system CA bundle and optional getent resolver checked only after confirmation; no DNS or request during dry-run",
+                });
+                println!("{preview:#}");
+                return Ok(());
+            }
             if !dry_run {
-                if wordlist.is_some() || http_rate.is_some() || insecure_tls {
+                if wordlist.is_some() || http_rate.is_some() || (insecure_tls && !explicit_url) {
                     return Err((
                         2,
-                        "--wordlist, --http-rate, and --insecure-tls require P3 web modules".into(),
+                        "wordlist and HTTP rate options are unavailable; --insecure-tls requires one explicit HTTP(S) URL".into(),
                     ));
                 }
                 let data_directory = history_directory(data_dir)?;
@@ -160,23 +177,31 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                     data_directory: data_directory.clone(),
                 };
                 scan::validate(&options).map_err(|error| (2, error))?;
-                let effective_ports = scan::discovery_ports(profile, &options.ports);
-                let args: Vec<_> = options
-                    .scope
-                    .network
-                    .iter()
-                    .map(|target| scan::preview_args(*target, &effective_ports))
-                    .collect();
-                let program = scan::preview_program();
-                println!(
-                    "P2 scan: targets={}, discovery_ports={}, discovery_timeout={}s, service_timeout={}s, active_network_tasks=1, rustscan_connection_concurrency=64, argv={} {}, mode=RustScan discovery then Nmap on discovered ports; web modules require P3",
-                    options.scope.network.len(),
-                    effective_ports.len(),
-                    options.timeout.as_secs(),
-                    limits.service_detection_seconds,
-                    serde_json::to_string(&program).unwrap_or_else(|_| "\"nmap\"".into()),
-                    serde_json::to_string(&args).unwrap_or_else(|_| "[]".into())
-                );
+                if explicit_url {
+                    println!(
+                        "URL verification: one GET to the exact approved URL, one pinned permitted IPv4, timeout={}s, TLS verification={}, redirects=off, proxies=off, retries=0; standard directory discovery is skipped and reported partial",
+                        options.timeout.as_secs().min(30),
+                        !insecure_tls
+                    );
+                } else {
+                    let effective_ports = scan::discovery_ports(profile, &options.ports);
+                    let args: Vec<_> = options
+                        .scope
+                        .network
+                        .iter()
+                        .map(|target| scan::preview_args(*target, &effective_ports))
+                        .collect();
+                    let program = scan::preview_program();
+                    println!(
+                        "P2 scan: targets={}, discovery_ports={}, discovery_timeout={}s, service_timeout={}s, active_network_tasks=1, rustscan_connection_concurrency=64, argv={} {}, mode=RustScan discovery then Nmap on discovered ports; web modules require P3",
+                        options.scope.network.len(),
+                        effective_ports.len(),
+                        options.timeout.as_secs(),
+                        limits.service_detection_seconds,
+                        serde_json::to_string(&program).unwrap_or_else(|_| "\"nmap\"".into()),
+                        serde_json::to_string(&args).unwrap_or_else(|_| "[]".into())
+                    );
+                }
                 if !yes {
                     if !io::stdin().is_terminal() {
                         return Err((2, "non-interactive scans require --yes".into()));

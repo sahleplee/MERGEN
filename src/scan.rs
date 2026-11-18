@@ -5,7 +5,7 @@ use crate::{
         Task, TaskStatus,
     },
     runner::{self, RunSpec, Termination},
-    scope::Scope,
+    scope::{Scope, WebTarget},
     store::Store,
 };
 use sha2::{Digest, Sha256};
@@ -36,6 +36,16 @@ pub struct ScanOptions {
 }
 
 pub fn validate(options: &ScanOptions) -> Result<(), String> {
+    if !options.scope.web.is_empty() {
+        if !options.scope.network.is_empty()
+            || options.scope.web.len() != 1
+            || !matches!(options.scope.web.first(), Some(WebTarget::Url(_)))
+            || !options.ports.is_empty()
+        {
+            return Err("URL verification requires exactly one explicit HTTP(S) URL, without network targets or --ports".into());
+        }
+        return Ok(());
+    }
     if !options.scope.web.is_empty() || options.scope.network.is_empty() {
         return Err("P2 scans require IPv4 network scope without web targets".into());
     }
@@ -62,6 +72,9 @@ pub fn discovery_ports(profile: Profile, ports: &BTreeSet<u16>) -> BTreeSet<u16>
 
 pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
     validate(&options).map_err(|message| (2, message))?;
+    if !options.scope.web.is_empty() {
+        return execute_url(options).await;
+    }
     let rustscan_program = find_program("rustscan").ok_or_else(|| {
         (
             2,
@@ -100,7 +113,7 @@ async fn execute_confirmed(
     nmap_program: PathBuf,
     cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<u8, ScanError> {
-    let rustscan_version = tool_version(&rustscan_program, cancel.clone()).await?;
+    let rustscan_version = tool_version(&rustscan_program, cancel.clone(), &["--version"]).await?;
     let rustscan_version = rustscan::parse_version(&rustscan_version).ok_or_else(|| {
         (
             2,
@@ -123,7 +136,7 @@ async fn execute_confirmed(
             "unsupported RustScan version; no target scan was started".into(),
         ));
     }
-    let nmap_version = tool_version(&nmap_program, cancel.clone()).await?;
+    let nmap_version = tool_version(&nmap_program, cancel.clone(), &["--version"]).await?;
     let nmap_version = parse_nmap_version(&nmap_version)
         .filter(|version| nmap_development_versions().contains(version))
         .ok_or_else(|| {
@@ -185,7 +198,7 @@ async fn execute_confirmed(
                 program: &rustscan_program,
                 args: rustscan::args(target, &discovery_ports),
                 version: &rustscan_version,
-                target,
+                target: target.to_string(),
                 label: &discovery_label,
                 module: "rustscan_port_discovery",
                 dependency: None,
@@ -258,7 +271,7 @@ async fn execute_confirmed(
                     program: &nmap_program,
                     args: nmap_args(target, ports),
                     version: &nmap_version,
-                    target,
+                    target: target.to_string(),
                     label: &nmap_label,
                     module: "nmap_service_detection",
                     dependency: Some((dependency.clone(), discovery_evidence.clone())),
@@ -315,6 +328,314 @@ async fn execute_confirmed(
     Ok(code)
 }
 
+async fn execute_url(options: ScanOptions) -> Result<u8, ScanError> {
+    let curl = find_program("curl")
+        .and_then(|path| fs::canonicalize(path).ok())
+        .ok_or_else(|| (2, "curl is required for explicit URL verification".into()))?;
+    if !fs::metadata(crate::web::CA_BUNDLE).is_ok_and(|metadata| metadata.is_file()) {
+        return Err((2, "the system TLS CA bundle is missing".into()));
+    }
+    let mut store = open_store(&options.data_directory).map_err(|error| (1, error))?;
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(|error| (1, error.to_string()))?;
+    let signal = tokio::spawn(async move {
+        if sigint.recv().await.is_some() {
+            let _ = cancel_tx.send(true);
+        }
+    });
+    let result = execute_url_confirmed(options, &mut store, &curl, cancel_rx).await;
+    signal.abort();
+    result
+}
+
+async fn execute_url_confirmed(
+    options: ScanOptions,
+    store: &mut Store,
+    curl: &Path,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<u8, ScanError> {
+    let curl_version = tool_version(curl, cancel.clone(), &["-q", "--version"]).await?;
+    let curl_version = std::str::from_utf8(&curl_version)
+        .ok()
+        .and_then(|text| text.lines().next())
+        .filter(|line| line.starts_with("curl 8.22.0 "))
+        .ok_or_else(|| {
+            (
+                2,
+                "unsupported curl build; URL verification currently supports curl 8.22.0".into(),
+            )
+        })?
+        .to_owned();
+    let WebTarget::Url(value) = options.scope.web.first().expect("validated URL scope") else {
+        unreachable!()
+    };
+    let url = url::Url::parse(value).expect("validated URL");
+    let host = url.host_str().expect("validated URL host").to_owned();
+    let getent = if matches!(url.host(), Some(url::Host::Domain(_))) {
+        Some(
+            find_program("getent")
+                .and_then(|path| fs::canonicalize(path).ok())
+                .ok_or_else(|| {
+                    (
+                        2,
+                        "getent is required to prepare an IPv4 address for a hostname URL".into(),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    let directory = Builder::new()
+        .prefix("scan-")
+        .tempdir_in(&options.data_directory)
+        .map_err(|error| (1, error.to_string()))?;
+    let id = directory
+        .path()
+        .file_name()
+        .expect("scan basename")
+        .to_string_lossy()
+        .into_owned();
+    let mut limits = options.profile.limits();
+    limits.http_concurrency = 1;
+    limits.directory_seconds = limits
+        .directory_seconds
+        .min(u32::try_from(options.timeout.as_secs()).unwrap_or(u32::MAX));
+    let mut modules = vec!["dns_preparation".into(), "http_verification".into()];
+    if matches!(options.profile, Profile::Standard) {
+        modules.push("directory_discovery".into());
+    }
+    let mut report = Report {
+        schema_version: REPORT_SCHEMA_VERSION,
+        scan: Scan {
+            id: id.clone(),
+            modules,
+            scope: options.scope,
+            profile: options.profile,
+            limits,
+            insecure_tls: options.insecure_tls,
+            status: ScanStatus::Running,
+            started_at: timestamp()?,
+            finished_at: None,
+        },
+        tasks: vec![],
+        observations: vec![],
+        evidence: vec![],
+    };
+    store.save(&report).map_err(storage_error)?;
+    let path = directory.keep();
+    let deadline = Instant::now() + options.timeout.min(Duration::from_secs(30));
+    let mut codes = Vec::new();
+    let mut addresses = BTreeSet::new();
+    let mut dns_code = 0;
+    if let Some(getent) = getent {
+        let result = run_stage(
+            &mut report,
+            store,
+            &path,
+            Stage {
+                program: &getent,
+                args: vec!["ahostsv4".into(), host.clone().into()],
+                version: "system glibc NSS resolver",
+                target: host.clone(),
+                label: "web-dns",
+                module: "dns_preparation",
+                dependency: None,
+                deadline,
+            },
+            cancel.clone(),
+        )
+        .await?;
+        dns_code = result.code;
+        if let Some(bytes) = result.bytes {
+            match crate::web::parse_addresses(&bytes) {
+                Ok(parsed) => addresses = parsed,
+                Err(error) => {
+                    dns_code = 1;
+                    report.tasks[0].detail = Some(error);
+                }
+            }
+        }
+    } else {
+        if let Some(url::Host::Ipv4(ip)) = url.host() {
+            addresses.insert(ip);
+        }
+        report.tasks.push(Task {
+            id: format!("{id}-web-dns"),
+            module: "dns_preparation".into(),
+            target: host.clone(),
+            dependencies: vec![],
+            source_evidence_ids: vec![],
+            reason: "prepare the literal IPv4 address in the explicitly approved URL".into(),
+            status: TaskStatus::Running,
+            detail: Some("literal IPv4; no DNS lookup performed".into()),
+            started_at: Some(timestamp()?),
+            finished_at: None,
+            execution: None,
+        });
+    }
+    let selected = addresses
+        .iter()
+        .copied()
+        .find(|address| report.scan.scope.permits_explicit_url(&url, *address));
+    if dns_code == 0 && selected.is_none() {
+        dns_code = 2;
+        report.tasks[0].detail = Some(
+            "no resolved IPv4 address is permitted by the stored URL scope and exclusions".into(),
+        );
+    }
+    let resolver = if matches!(url.host(), Some(url::Host::Domain(_))) {
+        "system glibc NSS via getent ahostsv4"
+    } else {
+        "literal IPv4 (no DNS resolution)"
+    };
+    let resolved_at = timestamp()?;
+    let metadata = serde_json::to_vec_pretty(&serde_json::json!({
+        "hostname": host, "addresses": addresses, "selected_address": selected,
+        "resolved_at": resolved_at, "resolver": resolver,
+        "resolv_conf": resolver_config("/etc/resolv.conf"),
+        "nsswitch_conf": resolver_config("/etc/nsswitch.conf"),
+    }))
+    .map_err(|error| (1, error.to_string()))?;
+    let metadata_path = path.join("web-dns.json");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&metadata_path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &metadata))
+        .map_err(|error| (1, error.to_string()))?;
+    let dns_evidence = format!("{id}-web-dns-metadata");
+    report.evidence.push(Evidence {
+        id: dns_evidence.clone(),
+        task_id: report.tasks[0].id.clone(),
+        path: PathBuf::from(&id).join("web-dns.json"),
+        sha256: retained_hash(&metadata_path),
+        location: None,
+        truncated: false,
+    });
+    if dns_code == 0
+        && let Some(address) = selected
+    {
+        report
+            .observations
+            .push(crate::model::Observation::DnsResolution {
+                hostname: host,
+                addresses: addresses.into_iter().collect(),
+                selected_address: address,
+                resolved_at,
+                resolver: resolver.into(),
+                evidence_id: dns_evidence.clone(),
+            });
+    }
+    finish_task(&mut report, 0, dns_code)?;
+    store.save(&report).map_err(storage_error)?;
+    if dns_code != 0 {
+        codes.push(dns_code);
+    }
+    if dns_code == 0
+        && let Some(address) = selected
+    {
+        if !report.scan.scope.permits_explicit_url(&url, address) {
+            return Err((2, "URL address no longer permitted".into()));
+        }
+        let dependency = report.tasks[0].id.clone();
+        let result = run_stage(
+            &mut report,
+            store,
+            &path,
+            Stage {
+                program: curl,
+                args: crate::web::curl_args(
+                    &url,
+                    address,
+                    options.timeout.min(Duration::from_secs(30)),
+                    options.insecure_tls,
+                ),
+                version: &curl_version,
+                target: url.as_str().into(),
+                label: "web-http",
+                module: "http_verification",
+                dependency: Some((dependency, dns_evidence)),
+                deadline,
+            },
+            cancel.clone(),
+        )
+        .await?;
+        let index = result.index;
+        let mut code = result.code;
+        if let Ok(headers) = fs::read(path.join("web-http.stderr")) {
+            match crate::web::parse_headers(&headers) {
+                Ok((status, location)) => {
+                    report
+                        .observations
+                        .push(crate::model::Observation::HttpResponse {
+                            url: url.as_str().into(),
+                            address,
+                            status,
+                            location,
+                            body_sha256: if code == 0 {
+                                retained_hash(&path.join("web-http.stdout"))
+                            } else {
+                                None
+                            },
+                            body_complete: code == 0,
+                            evidence_id: format!("{}-web-http.stderr", report.tasks[index].id),
+                        })
+                }
+                Err(error) if code == 0 => {
+                    code = 1;
+                    report.tasks[index].detail = Some(error);
+                }
+                Err(_) => {}
+            }
+        } else if code == 0 {
+            code = 1;
+            report.tasks[index].detail = Some("cannot read retained HTTP headers".into());
+        }
+        finish_task(&mut report, index, code)?;
+        codes.push(code);
+        if matches!(options.profile, Profile::Standard) && code != 130 {
+            report.tasks.push(Task { id: format!("{id}-web-directory"), module: "directory_discovery".into(),
+                target: url.as_str().into(), dependencies: vec![report.tasks[index].id.clone()],
+                source_evidence_ids: vec![], reason: "standard profile directory discovery is outside this explicit-URL-only delivery".into(),
+                status: TaskStatus::Skipped, detail: Some("not implemented in this delivery; no wordlist, Feroxbuster, recursion or extra URLs were requested".into()),
+                started_at: None, finished_at: Some(timestamp()?), execution: None });
+            codes.push(3);
+        }
+    }
+    let code = if codes.contains(&2) {
+        2
+    } else {
+        aggregate_code(&codes)
+    };
+    report.scan.status = match code {
+        0 => ScanStatus::Completed,
+        3 => ScanStatus::Partial,
+        130 => ScanStatus::Cancelled,
+        _ => ScanStatus::Failed,
+    };
+    report.scan.finished_at = Some(timestamp()?);
+    store.save(&report).map_err(storage_error)?;
+    println!(
+        "scan {}: {:?} ({})",
+        id,
+        report.scan.status,
+        report.observations.len()
+    );
+    Ok(code)
+}
+
+fn resolver_config(path: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 struct StageResult {
     index: usize,
     bytes: Option<Vec<u8>>,
@@ -325,7 +646,7 @@ struct Stage<'a> {
     program: &'a Path,
     args: Vec<OsString>,
     version: &'a str,
-    target: Ipv4Addr,
+    target: String,
     label: &'a str,
     module: &'a str,
     dependency: Option<(String, String)>,
@@ -360,11 +681,12 @@ async fn run_stage(
         target: target.to_string(),
         dependencies,
         source_evidence_ids,
-        reason: if module == "rustscan_port_discovery" {
-            "discover TCP ports in the approved target and port set".into()
-        } else {
-            "identify services only on TCP ports observed by RustScan".into()
-        },
+        reason: match module {
+            "rustscan_port_discovery" => "discover TCP ports in the approved target and port set",
+            "dns_preparation" => "resolve the explicitly approved URL once to IPv4 before pinning one permitted address",
+            "http_verification" => "send one GET only to the explicitly approved URL and pinned IPv4; do not follow redirects",
+            _ => "identify services only on TCP ports observed by RustScan",
+        }.into(),
         status: TaskStatus::Running,
         detail: None,
         started_at: Some(timestamp()?),
@@ -419,7 +741,11 @@ async fn run_stage(
         Ok(outcome) => {
             let incomplete = outcome.termination != Termination::Exited
                 || outcome.stdout.truncated
-                || outcome.stderr.truncated;
+                || outcome.stderr.truncated
+                || (module == "http_verification"
+                    && outcome
+                        .exit_status
+                        .is_some_and(|status| status.code() == Some(28)));
             for artifact in [&outcome.stdout, &outcome.stderr] {
                 let filename = artifact.path.file_name().expect("artifact basename");
                 let id = format!("{task_id}-{}", filename.to_string_lossy());
@@ -435,6 +761,14 @@ async fn run_stage(
                 Termination::Cancelled => (130, "cancelled".into()),
                 Termination::TimedOut | Termination::OutputLimit => {
                     (3, format!("partial: {:?}", outcome.termination))
+                }
+                Termination::Exited
+                    if module == "http_verification"
+                        && outcome
+                            .exit_status
+                            .is_some_and(|status| status.code() == Some(28)) =>
+                {
+                    (3, "partial: curl request timeout".into())
                 }
                 Termination::Exited if incomplete => (3, "partial: truncated output".into()),
                 Termination::Exited
@@ -576,12 +910,13 @@ fn aggregate_code(codes: &[u8]) -> u8 {
 async fn tool_version(
     program: &Path,
     cancel: tokio::sync::watch::Receiver<bool>,
+    args: &[&str],
 ) -> Result<Vec<u8>, ScanError> {
     let directory = tempfile::tempdir().map_err(|error| (1, error.to_string()))?;
     let outcome = runner::run(
         RunSpec {
             program: program.into(),
-            args: vec!["--version".into()],
+            args: args.iter().map(OsString::from).collect(),
             stdout_path: directory.path().join("version.stdout"),
             stderr_path: directory.path().join("version.stderr"),
             timeout: Duration::from_secs(10),
