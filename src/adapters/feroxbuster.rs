@@ -442,7 +442,7 @@ pub fn parse_completed(
                     || stats.total_scans != 1
                     || stats.expected_per_scan == 0
                     || stats.total_expected != stats.expected_per_scan
-                    || stats.requests != stats.expected_per_scan.saturating_add(2)
+                    || stats.expected_per_scan.checked_add(2) != Some(stats.requests)
                     || stats.resources_discovered != responses.len() as u64
                     || [
                         stats.errors,

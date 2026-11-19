@@ -173,6 +173,15 @@ fn captured_completion_statistics_distinguish_success_and_tls_failure_with_exit_
     for changed in [
         raw.replace("\"errors\":0", "\"errors\":1"),
         raw.replace("\"collect_words\":false", "\"collect_words\":true"),
+        raw.replace("\"requests\":7", "\"requests\":18446744073709551615")
+            .replace(
+                "\"expected_per_scan\":5",
+                "\"expected_per_scan\":18446744073709551615",
+            )
+            .replace(
+                "\"total_expected\":5",
+                "\"total_expected\":18446744073709551615",
+            ),
     ] {
         assert!(
             feroxbuster::parse_completed(stdout, changed.as_bytes(), &url, &allowed(), 5, false)
