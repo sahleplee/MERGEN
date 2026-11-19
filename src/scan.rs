@@ -189,6 +189,7 @@ async fn execute_confirmed(
     };
     store.save(&report).map_err(storage_error)?;
     let _ = artifact_tempdir.keep();
+    let result: Result<Vec<u8>, ScanError> = async {
     let mut codes = Vec::new();
     'targets: for target in targets {
         if *cancel.borrow() {
@@ -322,22 +323,9 @@ async fn execute_confirmed(
                 .await?,
         );
     }
-    let code = aggregate_code(&codes);
-    report.scan.status = match code {
-        0 => ScanStatus::Completed,
-        130 => ScanStatus::Cancelled,
-        3 => ScanStatus::Partial,
-        _ => ScanStatus::Failed,
-    };
-    report.scan.finished_at = Some(timestamp()?);
-    store.save(&report).map_err(storage_error)?;
-    println!(
-        "scan {}: {:?} ({})",
-        id,
-        report.scan.status,
-        report.observations.len()
-    );
-    Ok(code)
+        Ok(codes)
+    }.await;
+    finalize_report(&mut report, store, result)
 }
 
 async fn execute_url(
@@ -372,6 +360,69 @@ async fn execute_url_confirmed(
     settings: crate::web_scan::Settings,
 ) -> Result<u8, ScanError> {
     crate::web_scan::execute(options, settings, store, cancel).await
+}
+
+pub(crate) fn finalize_report(
+    report: &mut Report,
+    store: &mut Store,
+    result: Result<Vec<u8>, ScanError>,
+) -> Result<u8, ScanError> {
+    let (code, failure) = match result {
+        Ok(codes) => (
+            if !codes.is_empty() && codes.iter().all(|code| *code == 2) {
+                2
+            } else {
+                aggregate_code(&codes)
+            },
+            None,
+        ),
+        Err((code, detail)) => {
+            let code = if code == 130 {
+                130
+            } else if report.observations.iter().any(|observation| {
+                !matches!(observation, crate::model::Observation::DnsResolution { .. })
+            }) {
+                3
+            } else {
+                code
+            };
+            (code, Some(detail))
+        }
+    };
+    let finished = timestamp()?;
+    if let Some(detail) = &failure {
+        for task in &mut report.tasks {
+            if matches!(task.status, TaskStatus::Running | TaskStatus::Pending) {
+                task.status = if code == 130 {
+                    TaskStatus::Cancelled
+                } else {
+                    TaskStatus::Failed
+                };
+                task.finished_at = Some(finished.clone());
+                task.detail
+                    .get_or_insert_default()
+                    .push_str(&format!("; scan stopped: {detail}"));
+            }
+        }
+    }
+    report.scan.status = match code {
+        0 => ScanStatus::Completed,
+        3 => ScanStatus::Partial,
+        130 => ScanStatus::Cancelled,
+        _ => ScanStatus::Failed,
+    };
+    report.scan.finished_at = Some(finished);
+    store.save(report).map_err(|error| (1, format!("could not persist final scan status: {error}; retained artifacts may be incomplete; do not treat this scan as completed")))?;
+    println!(
+        "scan {}: {:?} ({})",
+        report.scan.id,
+        report.scan.status,
+        report.observations.len()
+    );
+    match failure {
+        Some(detail) => Err((code, detail)),
+        None => Ok(code),
+    }
 }
 
 pub(crate) struct StageResult {
@@ -770,6 +821,72 @@ mod tests {
         collections::BTreeSet,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn shared_finalizer_persists_partial_and_cancelled_failures() {
+        use crate::{
+            model::{Observation, Profile, Report, Scan, ScanStatus, Task, TaskStatus},
+            scope::Scope,
+            store::Store,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&directory.path().join("history")).unwrap();
+        let mut report = Report {
+            schema_version: 1,
+            scan: Scan {
+                id: "scan-finalizer".into(),
+                modules: vec![],
+                scope: Scope::parse(Some("127.0.0.1"), None).unwrap(),
+                profile: Profile::Quick,
+                limits: Profile::Quick.limits(),
+                insecure_tls: false,
+                status: ScanStatus::Running,
+                started_at: "2026-11-19T00:00:00Z".into(),
+                finished_at: None,
+            },
+            tasks: vec![Task {
+                id: "pending-http".into(),
+                module: "http_verification".into(),
+                target: "http://127.0.0.1/".into(),
+                dependencies: vec![],
+                reason: "test pending work".into(),
+                source_evidence_ids: vec![],
+                status: TaskStatus::Running,
+                detail: None,
+                started_at: Some("2026-11-19T00:00:00Z".into()),
+                finished_at: None,
+                execution: None,
+            }],
+            observations: vec![Observation::OpenTcpPort {
+                address: std::net::Ipv4Addr::LOCALHOST,
+                port: std::num::NonZeroU16::new(80).unwrap(),
+                evidence_id: "retained".into(),
+            }],
+            evidence: vec![],
+        };
+        let result = super::finalize_report(
+            &mut report,
+            &mut store,
+            Err((1, "late tool precondition failed".into())),
+        );
+        assert_eq!(result.unwrap_err().0, 3);
+        let saved = store.load("scan-finalizer").unwrap().unwrap();
+        assert!(matches!(saved.scan.status, ScanStatus::Partial));
+        assert!(matches!(saved.tasks[0].status, TaskStatus::Failed));
+        assert_eq!(saved.observations.len(), 1);
+        report.scan.status = ScanStatus::Running;
+        report.tasks[0].status = TaskStatus::Running;
+        assert_eq!(
+            super::finalize_report(&mut report, &mut store, Err((130, "cancelled".into())))
+                .unwrap_err()
+                .0,
+            130
+        );
+        let saved = store.load("scan-finalizer").unwrap().unwrap();
+        assert!(matches!(saved.scan.status, ScanStatus::Cancelled));
+        assert!(matches!(saved.tasks[0].status, TaskStatus::Cancelled));
+        assert_eq!(saved.observations.len(), 1);
+    }
 
     #[test]
     fn executable_identity_hash_streams_the_complete_file() {

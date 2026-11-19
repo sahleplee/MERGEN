@@ -5,8 +5,8 @@ use crate::{
         ServiceMethod, Task, TaskStatus,
     },
     scan::{
-        ScanError, ScanOptions, Stage, aggregate_code, finish_task, retained_hash, run_stage,
-        timestamp, tool_version,
+        ScanError, ScanOptions, Stage, finish_task, retained_hash, run_stage, timestamp,
+        tool_version,
     },
     scope::{WebTarget, child_url},
     soft404::{self, ResponseFingerprint},
@@ -168,27 +168,8 @@ pub(crate) async fn execute(
     };
     store.save(&report).map_err(error)?;
     let path = directory.keep();
-    let codes = run(&mut report, store, &path, settings, cancel).await?;
-    let code = if codes.contains(&2) {
-        2
-    } else {
-        aggregate_code(&codes)
-    };
-    report.scan.status = match code {
-        0 => ScanStatus::Completed,
-        3 => ScanStatus::Partial,
-        130 => ScanStatus::Cancelled,
-        _ => ScanStatus::Failed,
-    };
-    report.scan.finished_at = Some(timestamp()?);
-    store.save(&report).map_err(error)?;
-    println!(
-        "scan {}: {:?} ({})",
-        id,
-        report.scan.status,
-        report.observations.len()
-    );
-    Ok(code)
+    let result = run(&mut report, store, &path, settings, cancel).await;
+    crate::scan::finalize_report(&mut report, store, result)
 }
 
 pub(crate) async fn run(
@@ -826,26 +807,7 @@ impl WebRun<'_> {
                 allowed.insert(url.to_string());
             }
         }
-        for candidate in [
-            base.clone(),
-            {
-                let mut value = base.clone();
-                value.set_path(
-                    base.path()
-                        .strip_suffix('/')
-                        .filter(|path| !path.is_empty())
-                        .unwrap_or(base.path()),
-                );
-                value
-            },
-            {
-                let mut value = base.clone();
-                if !value.path().ends_with('/') {
-                    value.set_path(&format!("{}/", value.path()));
-                }
-                value
-            },
-        ] {
+        for candidate in startup_urls(base) {
             if self.report.scan.scope.permits_web(&candidate, address) {
                 allowed.insert(candidate.to_string());
             }
@@ -884,6 +846,13 @@ impl WebRun<'_> {
         budget: &mut OriginBudget,
     ) -> Result<Vec<(feroxbuster::FeroxResponse, Parent)>, ScanError> {
         let parents = vec![self.parent(parent), words.parent];
+        if startup_urls(base)
+            .iter()
+            .any(|url| !self.report.scan.scope.permits_web(url, address))
+        {
+            self.skip("directory_discovery", base.as_str(), "a mandatory Feroxbuster startup URL is outside the approved scope; directory requests were not started", parents, 3)?;
+            return Ok(vec![]);
+        }
         let Some(ferox) = program("feroxbuster") else {
             self.skip(
                 "directory_discovery",
@@ -1025,16 +994,28 @@ impl WebRun<'_> {
         budget.after_external();
         let mut code = result.code;
         let evidence = format!("{}-{label}.stdout", self.report.tasks[result.index].id);
-        let responses = match result
-            .bytes
-            .as_deref()
-            .map(|bytes| feroxbuster::parse_jsonl(bytes, base, &words.allowed))
-        {
+        let responses = match result.bytes.as_deref().map(|bytes| {
+            match fs::read(self.path.join(format!("{label}.stderr"))) {
+                Ok(audit) => feroxbuster::parse_completed(
+                    bytes,
+                    &audit,
+                    base,
+                    &words.allowed,
+                    self.settings.rate,
+                    self.report.scan.insecure_tls,
+                    words.count,
+                ),
+                Err(error) => Err(format!(
+                    "cannot read retained Feroxbuster completion evidence: {error}"
+                )),
+            }
+        }) {
             Some(Ok(responses)) => responses,
             Some(Err(error)) => {
                 code = 1;
-                self.report.tasks[result.index].detail =
-                    Some(format!("invalid Feroxbuster output: {error}"));
+                self.report.tasks[result.index].detail = Some(format!(
+                    "incomplete or invalid Feroxbuster result: {error}; candidate output retained as raw evidence only, no new observations or tasks derived"
+                ));
                 vec![]
             }
             None => vec![],
@@ -1072,6 +1053,21 @@ fn config(path: &str) -> Option<String> {
         .read_to_end(&mut bytes)
         .ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn startup_urls(base: &Url) -> [Url; 3] {
+    let mut slashless = base.clone();
+    slashless.set_path(
+        base.path()
+            .strip_suffix('/')
+            .filter(|path| !path.is_empty())
+            .unwrap_or(base.path()),
+    );
+    let mut slashed = base.clone();
+    if !slashed.path().ends_with('/') {
+        slashed.set_path(&format!("{}/", base.path()));
+    }
+    [base.clone(), slashless, slashed]
 }
 fn program(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
