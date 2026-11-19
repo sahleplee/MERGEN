@@ -233,6 +233,47 @@ fn url_recovery_accepts_only_the_exact_bounded_web_artifact_names() {
 }
 
 #[test]
+fn full_web_recovery_accepts_canonical_bounded_ids_and_known_artifacts_only() {
+    use std::io::Write;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let mut store = Store::open(&root).unwrap();
+    for (index, (name, permitted)) in [
+        ("web-1-dns.json", true),
+        ("web-1-dns.stdout", true),
+        ("web-1-dns.stderr", true),
+        ("web-42-http.stdout", true),
+        ("web-42-http.stderr", true),
+        ("web-65535-ferox.stdout", true),
+        ("web-65535-ferox.stderr", true),
+        ("web-1-wordlist.txt", true),
+        ("web-0-http.stdout", false),
+        ("web-01-http.stdout", false),
+        ("web-65536-http.stdout", false),
+        ("web-1-ferox.json", false),
+        ("web-1-wordlist.txt.extra", false),
+        ("web-1-2-http.stdout", false),
+        ("web-+1-http.stdout", false),
+        ("web--1-http.stdout", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("full-web-{index}");
+        private_dir(&root.join(&id));
+        let path = PathBuf::from(&id).join(name);
+        private_file(&root.join(&path)).write_all(b"abc").unwrap();
+        store.save(&report(&id, path)).unwrap();
+        assert_eq!(store.recover_interrupted(FINISHED).unwrap(), 1);
+        let recovered = store.load(&id).unwrap().unwrap();
+        let evidence = &recovered.evidence[0];
+        assert!(evidence.truncated);
+        assert_eq!(evidence.sha256.is_some(), permitted, "{name}");
+    }
+}
+
+#[test]
 fn p2_recovery_keeps_path_file_permission_and_size_boundaries() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");

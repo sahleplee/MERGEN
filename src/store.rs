@@ -239,6 +239,26 @@ fn recovery_evidence_name(name: &std::ffi::OsStr) -> bool {
     ) {
         return true;
     }
+    if let Some((number, artifact)) = name
+        .to_str()
+        .and_then(|name| name.strip_prefix("web-"))
+        .and_then(|name| name.split_once('-'))
+    {
+        return number
+            .parse::<u16>()
+            .is_ok_and(|value| value != 0 && value.to_string() == number)
+            && matches!(
+                artifact,
+                "dns.json"
+                    | "dns.stdout"
+                    | "dns.stderr"
+                    | "http.stdout"
+                    | "http.stderr"
+                    | "ferox.stdout"
+                    | "ferox.stderr"
+                    | "wordlist.txt"
+            );
+    }
     let Some((address, tool_stream)) = name.to_str().and_then(|name| name.split_once('-')) else {
         return false;
     };

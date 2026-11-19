@@ -87,6 +87,17 @@ printf 'invoked\n' >> '{root}/{tool}-'"$target"'.calls'
             fs::write(&path, script).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
+        let curl = bin.join("curl");
+        fs::write(
+            &curl,
+            r#"#!/bin/sh
+if [ "$1" = "-q" ] && [ "$2" = "--version" ]; then printf 'curl 8.22.0 (fixture)\n'; exit 0; fi
+printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n' >&2
+printf 'ok'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(curl, fs::Permissions::from_mode(0o700)).unwrap();
         let data = root.path().join("data");
         Self { root, data }
     }
@@ -117,6 +128,8 @@ printf 'invoked\n' >> '{root}/{tool}-'"$target"'.calls'
             "--ports",
             "12222,18080",
             "--yes",
+            "--profile",
+            "quick",
         ]);
         command.args(extra);
         command
@@ -225,7 +238,18 @@ fn duplicate_discovery_runs_one_dependent_task_and_preserves_both_targets() {
     let lab = Lab::new("success", "success");
     let output = lab.scan(&[]).output().unwrap();
     let report = lab.report(&output, 0, "completed");
-    assert_eq!(report["tasks"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        report["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|task| matches!(
+                task["module"].as_str(),
+                Some("rustscan_port_discovery" | "nmap_service_detection")
+            ))
+            .count(),
+        4
+    );
     assert_eq!(services(&report, A), ["http"]);
     assert_eq!(services(&report, B), ["ssh"]);
     for (target, port) in [(A, "18080"), (B, "12222")] {
@@ -307,7 +331,18 @@ fn successful_empty_discovery_never_runs_nmap() {
     let output = lab.scan(&[]).output().unwrap();
     let report = lab.report(&output, 0, "completed");
     assert_eq!(lab.calls("nmap", A), 0);
-    assert_eq!(report["tasks"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        report["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|task| matches!(
+                task["module"].as_str(),
+                Some("rustscan_port_discovery" | "nmap_service_detection")
+            ))
+            .count(),
+        3
+    );
     assert!(services(&report, A).is_empty());
     assert_eq!(services(&report, B), ["ssh"]);
 }
