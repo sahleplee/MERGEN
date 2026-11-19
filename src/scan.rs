@@ -5,7 +5,7 @@ use crate::{
         Task, TaskStatus,
     },
     runner::{self, RunSpec, Termination},
-    scope::{Scope, WebTarget},
+    scope::Scope,
     store::Store,
 };
 use sha2::{Digest, Sha256};
@@ -24,7 +24,7 @@ use tempfile::Builder;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
-type ScanError = (u8, String);
+pub(crate) type ScanError = (u8, String);
 
 pub struct ScanOptions {
     pub scope: Scope,
@@ -32,25 +32,26 @@ pub struct ScanOptions {
     pub ports: BTreeSet<u16>,
     pub timeout: Duration,
     pub insecure_tls: bool,
+    pub http_rate: u32,
+    pub wordlist: Option<PathBuf>,
     pub data_directory: PathBuf,
 }
 
 pub fn validate(options: &ScanOptions) -> Result<(), String> {
-    if !options.scope.web.is_empty() {
-        if !options.scope.network.is_empty()
-            || options.scope.web.len() != 1
-            || !matches!(options.scope.web.first(), Some(WebTarget::Url(_)))
-            || !options.ports.is_empty()
-        {
-            return Err("URL verification requires exactly one explicit HTTP(S) URL, without network targets or --ports".into());
-        }
-        return Ok(());
+    if options.scope.web.is_empty() && options.scope.network.is_empty() {
+        return Err("scan scope has no permitted targets".into());
     }
-    if !options.scope.web.is_empty() || options.scope.network.is_empty() {
-        return Err("P2 scans require IPv4 network scope without web targets".into());
+    if options.scope.network.len() > 256
+        || options.ports.contains(&0)
+        || !(1..=5).contains(&options.http_rate)
+    {
+        return Err("invalid IPv4 target count, TCP port or HTTP rate".into());
     }
-    if options.scope.network.len() > 256 || options.ports.contains(&0) {
-        return Err("invalid IPv4 target count or TCP port".into());
+    if options.scope.network.is_empty() && !options.ports.is_empty() {
+        return Err("--ports requires an explicitly permitted IPv4 network target".into());
+    }
+    if matches!(options.profile, Profile::Quick) && options.wordlist.is_some() {
+        return Err("--wordlist requires the standard directory-discovery profile".into());
     }
     Ok(())
 }
@@ -72,8 +73,9 @@ pub fn discovery_ports(profile: Profile, ports: &BTreeSet<u16>) -> BTreeSet<u16>
 
 pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
     validate(&options).map_err(|message| (2, message))?;
-    if !options.scope.web.is_empty() {
-        return execute_url(options).await;
+    let settings = crate::web_scan::Settings::load(&options)?;
+    if options.scope.network.is_empty() {
+        return execute_url(options, settings).await;
     }
     let rustscan_program = find_program("rustscan").ok_or_else(|| {
         (
@@ -100,6 +102,7 @@ pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
         rustscan_program,
         nmap_program,
         cancel_rx,
+        settings,
     )
     .await;
     signal.abort();
@@ -112,6 +115,7 @@ async fn execute_confirmed(
     rustscan_program: PathBuf,
     nmap_program: PathBuf,
     cancel: tokio::sync::watch::Receiver<bool>,
+    settings: crate::web_scan::Settings,
 ) -> Result<u8, ScanError> {
     let rustscan_version = tool_version(&rustscan_program, cancel.clone(), &["--version"]).await?;
     let rustscan_version = rustscan::parse_version(&rustscan_version).ok_or_else(|| {
@@ -159,6 +163,8 @@ async fn execute_confirmed(
     let timeout = u32::try_from(options.timeout.as_secs()).unwrap_or(u32::MAX);
     limits.port_discovery_seconds = limits.port_discovery_seconds.min(timeout);
     limits.service_detection_seconds = limits.service_detection_seconds.min(timeout);
+    limits.http_requests_per_second = options.http_rate;
+    limits.directory_seconds = limits.directory_seconds.min(timeout);
     let discovery_ports = discovery_ports(options.profile, &options.ports);
     let targets: Vec<_> = options.scope.network.iter().copied().collect();
     let mut report = Report {
@@ -201,7 +207,7 @@ async fn execute_confirmed(
                 target: target.to_string(),
                 label: &discovery_label,
                 module: "rustscan_port_discovery",
-                dependency: None,
+                parents: vec![],
                 deadline: Instant::now()
                     + Duration::from_secs(u64::from(
                         options.profile.limits().port_discovery_seconds.min(timeout),
@@ -274,7 +280,7 @@ async fn execute_confirmed(
                     target: target.to_string(),
                     label: &nmap_label,
                     module: "nmap_service_detection",
-                    dependency: Some((dependency.clone(), discovery_evidence.clone())),
+                    parents: vec![(dependency.clone(), discovery_evidence.clone())],
                     deadline: service_deadline,
                 },
                 cancel.clone(),
@@ -310,6 +316,12 @@ async fn execute_confirmed(
             }
         }
     }
+    if !*cancel.borrow() {
+        codes.extend(
+            crate::web_scan::run(&mut report, store, &artifact_dir, settings, cancel.clone())
+                .await?,
+        );
+    }
     let code = aggregate_code(&codes);
     report.scan.status = match code {
         0 => ScanStatus::Completed,
@@ -328,7 +340,10 @@ async fn execute_confirmed(
     Ok(code)
 }
 
-async fn execute_url(options: ScanOptions) -> Result<u8, ScanError> {
+async fn execute_url(
+    options: ScanOptions,
+    settings: crate::web_scan::Settings,
+) -> Result<u8, ScanError> {
     let curl = find_program("curl")
         .and_then(|path| fs::canonicalize(path).ok())
         .ok_or_else(|| (2, "curl is required for explicit URL verification".into()))?;
@@ -344,7 +359,7 @@ async fn execute_url(options: ScanOptions) -> Result<u8, ScanError> {
             let _ = cancel_tx.send(true);
         }
     });
-    let result = execute_url_confirmed(options, &mut store, &curl, cancel_rx).await;
+    let result = execute_url_confirmed(options, &mut store, &curl, cancel_rx, settings).await;
     signal.abort();
     result
 }
@@ -352,323 +367,31 @@ async fn execute_url(options: ScanOptions) -> Result<u8, ScanError> {
 async fn execute_url_confirmed(
     options: ScanOptions,
     store: &mut Store,
-    curl: &Path,
+    _curl: &Path,
     cancel: tokio::sync::watch::Receiver<bool>,
+    settings: crate::web_scan::Settings,
 ) -> Result<u8, ScanError> {
-    let curl_version = tool_version(curl, cancel.clone(), &["-q", "--version"]).await?;
-    let curl_version = std::str::from_utf8(&curl_version)
-        .ok()
-        .and_then(|text| text.lines().next())
-        .filter(|line| line.starts_with("curl 8.22.0 "))
-        .ok_or_else(|| {
-            (
-                2,
-                "unsupported curl build; URL verification currently supports curl 8.22.0".into(),
-            )
-        })?
-        .to_owned();
-    let WebTarget::Url(value) = options.scope.web.first().expect("validated URL scope") else {
-        unreachable!()
-    };
-    let url = url::Url::parse(value).expect("validated URL");
-    let host = url.host_str().expect("validated URL host").to_owned();
-    let getent = if matches!(url.host(), Some(url::Host::Domain(_))) {
-        let program = find_program("getent")
-            .and_then(|path| fs::canonicalize(path).ok())
-            .ok_or_else(|| {
-                (
-                    2,
-                    "getent is required to prepare an IPv4 address for a hostname URL".into(),
-                )
-            })?;
-        let version = tool_version(&program, cancel.clone(), &["--version"]).await?;
-        let version = std::str::from_utf8(&version)
-            .ok()
-            .and_then(|text| text.lines().next())
-            .filter(|line| line.starts_with("getent "))
-            .ok_or_else(|| (2, "unrecognized system getent version".into()))?
-            .to_owned();
-        Some((program, version))
-    } else {
-        None
-    };
-    let directory = Builder::new()
-        .prefix("scan-")
-        .tempdir_in(&options.data_directory)
-        .map_err(|error| (1, error.to_string()))?;
-    let id = directory
-        .path()
-        .file_name()
-        .expect("scan basename")
-        .to_string_lossy()
-        .into_owned();
-    let mut limits = options.profile.limits();
-    limits.http_concurrency = 1;
-    limits.directory_seconds = limits
-        .directory_seconds
-        .min(u32::try_from(options.timeout.as_secs()).unwrap_or(u32::MAX));
-    let mut modules = vec!["dns_preparation".into(), "http_verification".into()];
-    if matches!(options.profile, Profile::Standard) {
-        modules.push("directory_discovery".into());
-    }
-    let mut report = Report {
-        schema_version: REPORT_SCHEMA_VERSION,
-        scan: Scan {
-            id: id.clone(),
-            modules,
-            scope: options.scope,
-            profile: options.profile,
-            limits,
-            insecure_tls: options.insecure_tls,
-            status: ScanStatus::Running,
-            started_at: timestamp()?,
-            finished_at: None,
-        },
-        tasks: vec![],
-        observations: vec![],
-        evidence: vec![],
-    };
-    store.save(&report).map_err(storage_error)?;
-    let path = directory.keep();
-    let deadline = Instant::now() + options.timeout.min(Duration::from_secs(30));
-    let mut codes = Vec::new();
-    let mut addresses = BTreeSet::new();
-    let mut dns_code = 0;
-    if let Some((getent, version)) = getent {
-        let result = run_stage(
-            &mut report,
-            store,
-            &path,
-            Stage {
-                program: &getent,
-                args: vec!["ahostsv4".into(), host.clone().into()],
-                version: &version,
-                target: host.clone(),
-                label: "web-dns",
-                module: "dns_preparation",
-                dependency: None,
-                deadline,
-            },
-            cancel.clone(),
-        )
-        .await?;
-        dns_code = result.code;
-        if let Some(bytes) = result.bytes {
-            match crate::web::parse_addresses(&bytes) {
-                Ok(parsed) => addresses = parsed,
-                Err(error) => {
-                    dns_code = 1;
-                    report.tasks[0].detail = Some(error);
-                }
-            }
-        }
-    } else {
-        if let Some(url::Host::Ipv4(ip)) = url.host() {
-            addresses.insert(ip);
-        }
-        report.tasks.push(Task {
-            id: format!("{id}-web-dns"),
-            module: "dns_preparation".into(),
-            target: host.clone(),
-            dependencies: vec![],
-            source_evidence_ids: vec![],
-            reason: "prepare the literal IPv4 address in the explicitly approved URL".into(),
-            status: TaskStatus::Running,
-            detail: Some("literal IPv4; no DNS lookup performed".into()),
-            started_at: Some(timestamp()?),
-            finished_at: None,
-            execution: None,
-        });
-    }
-    let selected = addresses
-        .iter()
-        .copied()
-        .find(|address| report.scan.scope.permits_explicit_url(&url, *address));
-    if dns_code == 0 && selected.is_none() {
-        dns_code = 2;
-        report.tasks[0].detail = Some(
-            "no resolved IPv4 address is permitted by the stored URL scope and exclusions".into(),
-        );
-    }
-    let resolver = if matches!(url.host(), Some(url::Host::Domain(_))) {
-        "system glibc NSS via getent ahostsv4"
-    } else {
-        "literal IPv4 (no DNS resolution)"
-    };
-    let resolved_at = timestamp()?;
-    let metadata = serde_json::to_vec_pretty(&serde_json::json!({
-        "hostname": host, "addresses": addresses, "selected_address": selected,
-        "resolved_at": resolved_at, "resolver": resolver,
-        "resolv_conf": resolver_config("/etc/resolv.conf"),
-        "nsswitch_conf": resolver_config("/etc/nsswitch.conf"),
-    }))
-    .map_err(|error| (1, error.to_string()))?;
-    let metadata_path = path.join("web-dns.json");
-    let dns_evidence = format!("{id}-web-dns-metadata");
-    let metadata_index = report.evidence.len();
-    report.evidence.push(Evidence {
-        id: dns_evidence.clone(),
-        task_id: report.tasks[0].id.clone(),
-        path: PathBuf::from(&id).join("web-dns.json"),
-        sha256: None,
-        location: None,
-        truncated: true,
-    });
-    store.save(&report).map_err(storage_error)?;
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&metadata_path)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, &metadata))
-        .map_err(|error| (1, error.to_string()))?;
-    report.evidence[metadata_index].sha256 = Some(
-        retained_hash(&metadata_path)
-            .ok_or_else(|| (1, "cannot hash retained DNS metadata".into()))?,
-    );
-    report.evidence[metadata_index].truncated = false;
-    if dns_code == 0
-        && let Some(address) = selected
-    {
-        report
-            .observations
-            .push(crate::model::Observation::DnsResolution {
-                hostname: host,
-                addresses: addresses.into_iter().collect(),
-                selected_address: address,
-                resolved_at,
-                resolver: resolver.into(),
-                evidence_id: dns_evidence.clone(),
-            });
-    }
-    finish_task(&mut report, 0, dns_code)?;
-    store.save(&report).map_err(storage_error)?;
-    if dns_code != 0 {
-        codes.push(dns_code);
-    }
-    if dns_code == 0
-        && let Some(address) = selected
-    {
-        if !report.scan.scope.permits_explicit_url(&url, address) {
-            return Err((2, "URL address no longer permitted".into()));
-        }
-        let dependency = report.tasks[0].id.clone();
-        let result = run_stage(
-            &mut report,
-            store,
-            &path,
-            Stage {
-                program: curl,
-                args: crate::web::curl_args(
-                    &url,
-                    address,
-                    options.timeout.min(Duration::from_secs(30)),
-                    options.insecure_tls,
-                ),
-                version: &curl_version,
-                target: url.as_str().into(),
-                label: "web-http",
-                module: "http_verification",
-                dependency: Some((dependency, dns_evidence)),
-                deadline,
-            },
-            cancel.clone(),
-        )
-        .await?;
-        let index = result.index;
-        let mut code = result.code;
-        if let Ok(headers) = fs::read(path.join("web-http.stderr")) {
-            match crate::web::parse_headers(&headers) {
-                Ok((status, location)) => {
-                    report
-                        .observations
-                        .push(crate::model::Observation::HttpResponse {
-                            url: url.as_str().into(),
-                            address,
-                            status,
-                            location,
-                            body_sha256: if code == 0 {
-                                retained_hash(&path.join("web-http.stdout"))
-                            } else {
-                                None
-                            },
-                            body_complete: code == 0,
-                            classification: "unclassified".into(),
-                            reference_evidence_ids: vec![],
-                            evidence_id: format!("{}-web-http.stderr", report.tasks[index].id),
-                        })
-                }
-                Err(error) if code == 0 => {
-                    code = 1;
-                    report.tasks[index].detail = Some(error);
-                }
-                Err(_) => {}
-            }
-        } else if code == 0 {
-            code = 1;
-            report.tasks[index].detail = Some("cannot read retained HTTP headers".into());
-        }
-        finish_task(&mut report, index, code)?;
-        codes.push(code);
-        if matches!(options.profile, Profile::Standard) && code != 130 {
-            report.tasks.push(Task { id: format!("{id}-web-directory"), module: "directory_discovery".into(),
-                target: url.as_str().into(), dependencies: vec![report.tasks[index].id.clone()],
-                source_evidence_ids: vec![], reason: "standard profile directory discovery is outside this explicit-URL-only delivery".into(),
-                status: TaskStatus::Skipped, detail: Some("not implemented in this delivery; no wordlist, Feroxbuster, recursion or extra URLs were requested".into()),
-                started_at: None, finished_at: Some(timestamp()?), execution: None });
-            codes.push(3);
-        }
-    }
-    let code = if codes.contains(&2) {
-        2
-    } else {
-        aggregate_code(&codes)
-    };
-    report.scan.status = match code {
-        0 => ScanStatus::Completed,
-        3 => ScanStatus::Partial,
-        130 => ScanStatus::Cancelled,
-        _ => ScanStatus::Failed,
-    };
-    report.scan.finished_at = Some(timestamp()?);
-    store.save(&report).map_err(storage_error)?;
-    println!(
-        "scan {}: {:?} ({})",
-        id,
-        report.scan.status,
-        report.observations.len()
-    );
-    Ok(code)
+    crate::web_scan::execute(options, settings, store, cancel).await
 }
 
-fn resolver_config(path: &str) -> Option<String> {
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(64 * 1024)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+pub(crate) struct StageResult {
+    pub(crate) index: usize,
+    pub(crate) bytes: Option<Vec<u8>>,
+    pub(crate) code: u8,
 }
 
-struct StageResult {
-    index: usize,
-    bytes: Option<Vec<u8>>,
-    code: u8,
+pub(crate) struct Stage<'a> {
+    pub(crate) program: &'a Path,
+    pub(crate) args: Vec<OsString>,
+    pub(crate) version: &'a str,
+    pub(crate) target: String,
+    pub(crate) label: &'a str,
+    pub(crate) module: &'a str,
+    pub(crate) parents: Vec<(String, String)>,
+    pub(crate) deadline: Instant,
 }
 
-struct Stage<'a> {
-    program: &'a Path,
-    args: Vec<OsString>,
-    version: &'a str,
-    target: String,
-    label: &'a str,
-    module: &'a str,
-    dependency: Option<(String, String)>,
-    deadline: Instant,
-}
-
-async fn run_stage(
+pub(crate) async fn run_stage(
     report: &mut Report,
     store: &mut Store,
     directory: &Path,
@@ -682,13 +405,11 @@ async fn run_stage(
         target,
         label,
         module,
-        dependency,
+        parents,
         deadline,
     } = stage;
     let task_id = format!("{}-{label}", report.scan.id);
-    let (dependencies, source_evidence_ids) = dependency
-        .map(|(task, evidence)| (vec![task], vec![evidence]))
-        .unwrap_or_default();
+    let (dependencies, source_evidence_ids) = parents.into_iter().unzip();
     let index = report.tasks.len();
     report.tasks.push(Task {
         id: task_id.clone(),
@@ -851,7 +572,7 @@ fn skip_stage(
     })
 }
 
-fn retained_hash(path: &Path) -> Option<String> {
+pub(crate) fn retained_hash(path: &Path) -> Option<String> {
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -891,7 +612,7 @@ fn executable_hash(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
-fn finish_task(report: &mut Report, index: usize, code: u8) -> Result<(), ScanError> {
+pub(crate) fn finish_task(report: &mut Report, index: usize, code: u8) -> Result<(), ScanError> {
     if matches!(report.tasks[index].status, TaskStatus::Skipped) {
         return Ok(());
     }
@@ -910,7 +631,7 @@ fn remaining_timeout(deadline: Instant, now: Instant) -> Option<Duration> {
         .filter(|remaining| !remaining.is_zero())
 }
 
-fn aggregate_code(codes: &[u8]) -> u8 {
+pub(crate) fn aggregate_code(codes: &[u8]) -> u8 {
     if codes.contains(&130) {
         130
     } else if codes.iter().all(|code| *code == 0) {
@@ -922,7 +643,7 @@ fn aggregate_code(codes: &[u8]) -> u8 {
     }
 }
 
-async fn tool_version(
+pub(crate) async fn tool_version(
     program: &Path,
     cancel: tokio::sync::watch::Receiver<bool>,
     args: &[&str],
@@ -1011,7 +732,7 @@ fn nmap_development_versions() -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn timestamp() -> Result<String, ScanError> {
+pub(crate) fn timestamp() -> Result<String, ScanError> {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .map_err(|error| (1, error.to_string()))

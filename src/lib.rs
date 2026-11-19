@@ -9,3 +9,5 @@ pub mod soft404;
 #[cfg(unix)]
 pub mod store;
 pub mod web;
+#[cfg(unix)]
+mod web_scan;

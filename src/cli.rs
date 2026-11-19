@@ -141,30 +141,7 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                 limits.service_detection_seconds = limits.service_detection_seconds.min(timeout);
                 limits.directory_seconds = limits.directory_seconds.min(timeout);
             }
-            let explicit_url = scope.network.is_empty()
-                && scope.web.len() == 1
-                && matches!(scope.web.first(), Some(mergen::scope::WebTarget::Url(_)));
-            if dry_run && !scope.web.is_empty() {
-                let preview = json!({
-                    "stage": "explicit URL verification only",
-                    "scope": scope, "profile": profile, "limits": limits,
-                    "execution_available": explicit_url && ports.is_empty() && wordlist.is_none() && http_rate.is_none(),
-                    "available_modules": ["dns_preparation", "http_verification"],
-                    "http_request": "one GET to the exact supplied URL, pinned to one permitted IPv4; redirects, proxies and retries disabled",
-                    "insecure_tls": insecure_tls,
-                    "directory_discovery": "not implemented in this delivery; standard records a skipped task and partial result",
-                    "runtime_checks": "curl 8.22.0, system CA bundle and optional getent resolver checked only after confirmation; no DNS or request during dry-run",
-                });
-                println!("{preview:#}");
-                return Ok(());
-            }
             if !dry_run {
-                if wordlist.is_some() || http_rate.is_some() || (insecure_tls && !explicit_url) {
-                    return Err((
-                        2,
-                        "wordlist and HTTP rate options are unavailable; --insecure-tls requires one explicit HTTP(S) URL".into(),
-                    ));
-                }
                 let data_directory = history_directory(data_dir)?;
                 let options = ScanOptions {
                     scope,
@@ -174,34 +151,21 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                         task_timeout.unwrap_or(limits.port_discovery_seconds),
                     )),
                     insecure_tls,
+                    http_rate: limits.http_requests_per_second,
+                    wordlist: wordlist.clone(),
                     data_directory: data_directory.clone(),
                 };
                 scan::validate(&options).map_err(|error| (2, error))?;
-                if explicit_url {
-                    println!(
-                        "URL verification: one GET to the exact approved URL, one pinned permitted IPv4, timeout={}s, TLS verification={}, redirects=off, proxies=off, retries=0; standard directory discovery is skipped and reported partial",
-                        options.timeout.as_secs().min(30),
-                        !insecure_tls
-                    );
-                } else {
-                    let effective_ports = scan::discovery_ports(profile, &options.ports);
-                    let args: Vec<_> = options
-                        .scope
-                        .network
-                        .iter()
-                        .map(|target| scan::preview_args(*target, &effective_ports))
-                        .collect();
-                    let program = scan::preview_program();
-                    println!(
-                        "P2 scan: targets={}, discovery_ports={}, discovery_timeout={}s, service_timeout={}s, active_network_tasks=1, rustscan_connection_concurrency=64, argv={} {}, mode=RustScan discovery then Nmap on discovered ports; web modules require P3",
-                        options.scope.network.len(),
-                        effective_ports.len(),
-                        options.timeout.as_secs(),
-                        limits.service_detection_seconds,
-                        serde_json::to_string(&program).unwrap_or_else(|_| "\"nmap\"".into()),
-                        serde_json::to_string(&args).unwrap_or_else(|_| "[]".into())
-                    );
-                }
+                println!(
+                    "P3 scan: IPv4 targets={}, web identities={}, profile={:?}, origin budget={}s, native HTTP rate={}/s, active network tasks=1; scoped DNS pins, TLS verification={}, redirects/proxies=off. Standard uses Feroxbuster: one normal base GET plus two user-approved additional startup control GETs per directory task, then selected word rate {}/s; native recursion depth <=2; one-second phase barriers.",
+                    options.scope.network.len(),
+                    options.scope.web.len(),
+                    profile,
+                    options.timeout.as_secs().min(1800),
+                    options.http_rate,
+                    !insecure_tls,
+                    options.http_rate,
+                );
                 if !yes {
                     if !io::stdin().is_terminal() {
                         return Err((2, "non-interactive scans require --yes".into()));
@@ -224,11 +188,16 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                     Err(error) => Err(error),
                 };
             }
-            let p2_available = !scope.network.is_empty()
-                && scope.web.is_empty()
-                && wordlist.is_none()
-                && http_rate.is_none()
-                && !insecure_tls;
+            let execution_available = (!scope.network.is_empty() || ports.is_empty())
+                && (!matches!(profile, Profile::Quick) || wordlist.is_none());
+            let mut available_modules = Vec::new();
+            if !scope.network.is_empty() {
+                available_modules.extend(["rustscan_port_discovery", "nmap_service_detection"]);
+            }
+            available_modules.extend(["dns_preparation", "http_verification"]);
+            if matches!(profile, Profile::Standard) {
+                available_modules.push("directory_discovery");
+            }
             let effective_ports =
                 scan::discovery_ports(profile, &ports.iter().map(|port| port.get()).collect());
             let preview_argv: Vec<_> = scope
@@ -237,7 +206,7 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                 .map(|target| scan::preview_args(*target, &effective_ports))
                 .collect();
             let preview = json!({
-                "stage": "P2 development",
+                "stage": "P3 scoped discovery",
                 "scope": scope,
                 "profile": profile,
                 "limits": limits,
@@ -246,16 +215,18 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                 "insecure_tls": insecure_tls,
                 "discovery_port_count": effective_ports.len(),
                 "active_network_tasks": 1,
-                "execution_available": p2_available,
-                "available_modules": ["rustscan_port_discovery", "nmap_service_detection"],
-                "execution_limit": "IPv4 RustScan discovery followed by Nmap only on discovered ports; web scopes require P3",
-                "runtime_checks": "RustScan and Nmap presence and supported versions checked only after confirmation",
+                "execution_available": execution_available,
+                "available_modules": available_modules,
+                "execution_limit": "IPv4 discovery and probed-service HTTP verification; explicit URL/hostname scope grants only web requests, never TCP discovery",
+                "runtime_checks": "Tool versions, DNS IPv4 pins and required isolation are checked only after confirmation; dry-run makes no connections",
                 "argv_preview": preview_argv,
                 "planned_stages": {
                     "port_discovery": !scope.network.is_empty(),
                     "service_detection": "requires discovered TCP ports",
-                    "http_verification": "unavailable until P3",
-                    "directory_discovery": "unavailable until P3",
+                    "http_verification": "explicit web targets or HTTP(S) services supported by Nmap probed evidence",
+                    "directory_discovery": matches!(profile, Profile::Standard),
+                    "ferox_startup": "one normal base GET plus two additional startup control GETs per task; subsequent words use selected rate",
+                    "http_budget": "one origin deadline, native request pacing, one-second barriers before and after Ferox, depth at most two subdirectory levels",
                 },
             });
             println!("{preview:#}");
