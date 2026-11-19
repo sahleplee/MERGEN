@@ -40,6 +40,7 @@ impl std::error::Error for ParseError {}
 struct ServiceRecord {
     name: String,
     method: Method,
+    tls: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +287,9 @@ impl<'a> Parser<'a> {
                 port.service = Some(ServiceRecord {
                     name: name.clone(),
                     method,
+                    tls: attributes
+                        .get("tunnel")
+                        .is_some_and(|tunnel| tunnel == "ssl"),
                 });
             }
         }
@@ -381,6 +385,7 @@ impl<'a> Parser<'a> {
                         Method::Table => ServiceMethod::Table,
                         Method::Probed => ServiceMethod::Probed,
                     },
+                    tls: service.tls,
                     evidence_id: evidence_id.to_owned(),
                 });
             }

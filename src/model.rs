@@ -145,6 +145,8 @@ pub enum Observation {
         port: NonZeroU16,
         name: String,
         method: ServiceMethod,
+        #[serde(default)]
+        tls: bool,
         evidence_id: String,
     },
     DnsResolution {
@@ -162,6 +164,16 @@ pub enum Observation {
         location: Option<String>,
         body_sha256: Option<String>,
         body_complete: bool,
+        #[serde(default)]
+        classification: String,
+        #[serde(default)]
+        reference_evidence_ids: Vec<String>,
+        evidence_id: String,
+    },
+    DirectoryCandidate {
+        url: String,
+        address: Ipv4Addr,
+        status: u16,
         evidence_id: String,
     },
 }

@@ -36,7 +36,7 @@ fn parses_captured_loopback_output_and_preserves_version() {
     ));
     assert!(matches!(
         result.observations[1],
-        Observation::Service { address, port, ref name, method: ServiceMethod::Probed, ref evidence_id }
+        Observation::Service { address, port, ref name, method: ServiceMethod::Probed, ref evidence_id, .. }
             if address == Ipv4Addr::LOCALHOST && port.get() == 18080 && name == "http" && evidence_id == EVIDENCE
     ));
 }
@@ -84,6 +84,38 @@ fn missing_or_unknown_service_method_keeps_open_port_only() {
             Observation::OpenTcpPort { .. }
         ));
     }
+}
+
+#[test]
+fn service_ssl_tunnel_is_preserved_without_guessing_from_port_number() {
+    let result = parse_nmap_xml(
+        xml(&open_port(
+            18080,
+            r#"<service name="http" method="probed" tunnel="ssl"/>"#,
+        ))
+        .as_bytes(),
+        TARGET,
+        &ports(&[18080]),
+        EVIDENCE,
+    )
+    .unwrap();
+    assert!(matches!(
+        result.observations[1],
+        Observation::Service {
+            tls: true,
+            method: ServiceMethod::Probed,
+            ..
+        }
+    ));
+    let old: Observation = serde_json::from_str(r#"{"kind":"service","address":"192.0.2.10","port":443,"name":"http","method":"table","evidence_id":"old"}"#).unwrap();
+    assert!(matches!(
+        old,
+        Observation::Service {
+            tls: false,
+            method: ServiceMethod::Table,
+            ..
+        }
+    ));
 }
 
 #[test]

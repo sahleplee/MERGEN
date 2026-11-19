@@ -55,7 +55,30 @@ impl Scope {
                         && base.path().strip_suffix('/') == Some(url.path())
                 }))
             }))
-            && matches!(parse_target(url.as_str()), Ok(Target::Web(WebTarget::Url(_))))
+            && self.permits_address(url, address)
+    }
+
+    pub fn permits_web(&self, url: &Url, address: Ipv4Addr) -> bool {
+        (self.permits_explicit_url(url, address)
+            || matches!(url.host(), Some(Host::Ipv4(ip)) if self.network.contains(&ip))
+            || self.web.iter().any(|allowed| match allowed {
+                WebTarget::Hostname(host) => url
+                    .host_str()
+                    .is_some_and(|name| name.trim_end_matches('.') == host),
+                WebTarget::Url(base) => Url::parse(base).is_ok_and(|base| {
+                    base.origin() == url.origin()
+                        && (base.path() == url.path()
+                            || url.path().strip_prefix(base.path()).is_some_and(|suffix| {
+                                base.path().ends_with('/') || suffix.starts_with('/')
+                            }))
+                }),
+            }))
+            && self.permits_address(url, address)
+    }
+
+    fn permits_address(&self, url: &Url, address: Ipv4Addr) -> bool {
+        let value = WebTarget::Url(url.as_str().into());
+        matches!(parse_target(url.as_str()), Ok(Target::Web(WebTarget::Url(_))))
             && !matches!(url.host(), Some(Host::Ipv4(ip)) if ip != address)
             && !self.excluded.iter().any(|excluded| {
                 parse_target(excluded).is_ok_and(|excluded| {
@@ -117,6 +140,39 @@ impl Scope {
         }
         Ok(scope)
     }
+}
+
+/// Join only plain relative path segments; callers still authorize the resulting URL.
+pub fn child_url(base: &Url, word: &str) -> Result<Url, ScopeError> {
+    if word.is_empty()
+        || word.len() > 2048
+        || word.starts_with('/')
+        || word
+            .strip_suffix('/')
+            .unwrap_or(word)
+            .split('/')
+            .any(|segment| {
+                segment.is_empty()
+                    || matches!(segment, "." | "..")
+                    || !segment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte))
+            })
+    {
+        return Err(ScopeError(
+            "wordlist entries must be safe relative path segments".into(),
+        ));
+    }
+    let mut url = base.clone();
+    url.set_path(&format!(
+        "{}{word}",
+        if base.path().ends_with('/') {
+            base.path().to_owned()
+        } else {
+            format!("{}/", base.path())
+        }
+    ));
+    Ok(url)
 }
 
 fn subtract(intervals: Vec<(u32, u32)>, from: u32, to: u32) -> Vec<(u32, u32)> {

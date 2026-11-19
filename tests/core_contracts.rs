@@ -75,6 +75,7 @@ fn report_observation_preserves_service_evidence_method() {
         port: NonZeroU16::new(8080).unwrap(),
         name: "http".into(),
         method: ServiceMethod::Table,
+        tls: false,
         evidence_id: "sample".into(),
     })
     .unwrap();

@@ -593,6 +593,8 @@ async fn execute_url_confirmed(
                                 None
                             },
                             body_complete: code == 0,
+                            classification: "unclassified".into(),
+                            reference_evidence_ids: vec![],
                             evidence_id: format!("{}-web-http.stderr", report.tasks[index].id),
                         })
                 }

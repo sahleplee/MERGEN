@@ -5,6 +5,7 @@ pub mod runner;
 #[cfg(unix)]
 pub mod scan;
 pub mod scope;
+pub mod soft404;
 #[cfg(unix)]
 pub mod store;
 pub mod web;
