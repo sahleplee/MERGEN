@@ -131,12 +131,19 @@ pub fn prepare(
         "usr/lib64",
         "/lib64",
         "--ro-bind",
-        "/etc/ssl/certs/ca-certificates.crt",
-        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/ssl/certs",
+        "/etc/ssl/certs",
+        "--ro-bind",
+        "/usr/share/ca-certificates",
+        "/usr/share/ca-certificates",
     ]
     .into_iter()
     .map(OsString::from)
     .collect();
+    let local_ca = Path::new("/usr/local/share/ca-certificates");
+    if local_ca.try_exists().map_err(|error| error.to_string())? {
+        args.extend(["--ro-bind".into(), local_ca.into(), local_ca.into()]);
+    }
     for (source, destination) in [
         (hosts.as_path(), "/etc/hosts"),
         (nsswitch.as_path(), "/etc/nsswitch.conf"),

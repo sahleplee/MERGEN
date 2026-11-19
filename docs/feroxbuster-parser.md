@@ -37,13 +37,18 @@ user file. Preparation reads at most 1 MiB, copies bytes into a private temporar
 directory, computes their SHA-256 and bind-mounts the copy read-only.
 
 The Bubblewrap view exposes the executable alone under `/app`, shared runtime
-libraries, the system CA bundle, minimal `/dev` and `/proc`, and task-specific
+libraries, the system CA bundle/directory, minimal `/dev` and `/proc`, and task-specific
 hosts/NSS/resolver files. No host root, HOME, current directory or host `/etc`
 tree is bound. All four Ferox config lookup locations are therefore absent.
 HOME, XDG and cwd are freshly created. The inner environment is cleared,
-including proxy, custom certificate, header and token settings. The only CA
-input exposed is `/etc/ssl/certs/ca-certificates.crt`; custom root/client certs
-cannot arrive through hidden config. Hostname URLs retain Host and TLS SNI and
+including proxy, custom certificate, header and token settings. CA inputs match
+native curl's explicit bundle and CA directory: `/etc/ssl/certs` is mounted
+read-only along with `/usr/share/ca-certificates` and, when present,
+`/usr/local/share/ca-certificates`. These narrow source directories keep the
+hashed certificate symlinks readable; no general `/usr/share` tree is exposed.
+`SSL_CERT_FILE` and `SSL_CERT_DIR` are fixed to the system bundle/directory,
+overriding hostile inherited SSL settings. Custom root/client certs cannot
+arrive through hidden config. Hostname URLs retain Host and TLS SNI and
 resolve through the task's hosts file, with `hosts: files` and no DNS fallback.
 The network namespace is shared: this is config/resolution control, **not a
 kernel network egress boundary**.
@@ -142,3 +147,11 @@ are synthetic test inputs, not captured scans. Tests exercise malformed data,
 scope rejection, snapshot mutation, version gates and exact bundled wordlist
 identity without running network scans. An explicitly ignored test runs the real
 namespace/executable and mount checks when requested in the Kali lab.
+
+The final CA-directory parity change is covered by the existing real mount-view
+test: a system hashed symlink resolves to a readable PEM certificate, all CA
+mounts show `ro` in the namespace's mount table, inherited SSL overrides are
+replaced, and all four config locations remain absent. It never attempts to
+write an actual system CA directory. Earlier HTTP/TLS captures predate this
+directory-mount change and retain their original recorded argv; they were not
+rewritten or relabeled as a new full TLS matrix.

@@ -253,6 +253,12 @@ fn prepared_view_snapshots_words_and_has_no_external_config_or_proxy_environment
     ] {
         assert!(args.iter().any(|arg| arg == flag));
     }
+    for path in ["/etc/ssl/certs", "/usr/share/ca-certificates"] {
+        assert!(
+            args.windows(3)
+                .any(|triple| triple == ["--ro-bind", path, path])
+        );
+    }
     for flag in [
         "--redirects",
         "--proxy",
@@ -340,12 +346,45 @@ fn real_mount_view_hides_all_config_locations_and_rejects_wordlist_writes() {
     fs::set_permissions(&prepared.snapshot_path, fs::Permissions::from_mode(0o600)).unwrap();
     let mut args = prepared.smoke_args();
     args.pop();
-    args.extend(["-c".into(), "if printf changed > /app/words.txt; then exit 99; fi; test ! -e /etc/feroxbuster/ferox-config.toml && test ! -e /home/.config/feroxbuster/ferox-config.toml && test ! -e /app/ferox-config.toml && test ! -e /work/ferox-config.toml".into()]);
+    let hashed_cert = fs::read_dir("/etc/ssl/certs")
+        .unwrap()
+        .find_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?;
+            (name.len() == 10
+                && name.ends_with(".0")
+                && name[..8].bytes().all(|byte| byte.is_ascii_hexdigit())
+                && path.is_file())
+            .then_some(path)
+        })
+        .expect("system hashed CA certificate");
+    let ca_mounts = if Path::new("/usr/local/share/ca-certificates").exists() {
+        "3"
+    } else {
+        "2"
+    };
+    args.extend(["-c".into(), r#"if printf changed > /app/words.txt; then exit 99; fi
+test ! -e /etc/feroxbuster/ferox-config.toml && test ! -e /home/.config/feroxbuster/ferox-config.toml && test ! -e /app/ferox-config.toml && test ! -e /work/ferox-config.toml || exit 98
+test "$SSL_CERT_FILE" = /etc/ssl/certs/ca-certificates.crt && test "$SSL_CERT_DIR" = /etc/ssl/certs || exit 97
+IFS= read -r cert_start < "$1"; test "$cert_start" = '-----BEGIN CERTIFICATE-----' || exit 96
+ca_mounts=0
+while read -r id parent device root mount options rest; do
+    case "$mount" in /etc/ssl/certs|/usr/share/ca-certificates|/usr/local/share/ca-certificates)
+        case ",$options," in *,ro,*) ca_mounts=$((ca_mounts + 1));; *) exit 95;; esac;;
+    esac
+done < /proc/self/mountinfo
+test "$ca_mounts" -eq "$2""#.into(), "mount-check".into(), hashed_cert.into_os_string(), ca_mounts.into()]);
     let output = std::process::Command::new(&prepared.program)
         .args(args)
+        .env("SSL_CERT_FILE", "/hostile-ca.pem")
+        .env("SSL_CERT_DIR", "/hostile-ca-dir")
         .output()
         .unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(String::from_utf8_lossy(&output.stderr).contains("Read-only file system"));
     assert_eq!(fs::read(&prepared.snapshot_path).unwrap(), b"known\n");
 }
