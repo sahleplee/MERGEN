@@ -424,6 +424,93 @@ fn unsafe_wordlist_entries_are_rejected_before_any_target_request() {
 }
 
 #[test]
+fn unavailable_bubblewrap_version_or_namespace_keeps_http_and_skips_directory_requests() {
+    for failing_phase in ["version", "namespace"] {
+        let origin = Observer::routed(
+            |request| {
+                response(
+                    "200 OK",
+                    "",
+                    if request.starts_with("GET /app/ HTTP/") {
+                        "index"
+                    } else {
+                        "missing"
+                    },
+                )
+            },
+            Duration::ZERO,
+        );
+        let lab = Lab::new();
+        let bin = lab.root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let bwrap = bin.join("bwrap");
+        fs::write(
+            &bwrap,
+            format!(
+                r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  [ '{failing_phase}' != version ] || exit 1
+  printf 'bubblewrap 0.13.1\n'; exit 0
+fi
+printf 'namespace denied (test fixture)' >&2
+exit 1
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&bwrap, fs::Permissions::from_mode(0o700)).unwrap();
+        let words = lab.root.path().join("words.txt");
+        fs::write(&words, "known\n").unwrap();
+        assert_exit(
+            &lab.command(&[
+                "scan",
+                &origin.url("/app/"),
+                "--profile",
+                "standard",
+                "--wordlist",
+                words.to_str().unwrap(),
+                "--yes",
+            ])
+            .output()
+            .unwrap(),
+            3,
+        );
+        let report = lab.report(&lab.ids()[0]);
+        assert_eq!(report["scan"]["status"], "partial");
+        assert_eq!(
+            report["observations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|observation| observation["kind"] == "http_response"
+                    && observation["body_complete"] == true)
+                .count(),
+            4
+        );
+        let skipped = report["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["module"] == "directory_discovery")
+            .unwrap();
+        assert_eq!(skipped["status"], "skipped");
+        assert!(
+            skipped["detail"]
+                .as_str()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("bubblewrap")
+        );
+        assert!(
+            !origin
+                .requests()
+                .iter()
+                .any(|request| request.starts_with("GET /app/known "))
+        );
+    }
+}
+
+#[test]
 fn cancelling_real_directory_discovery_keeps_completed_http_evidence() {
     let origin = Observer::routed(
         |request| {
