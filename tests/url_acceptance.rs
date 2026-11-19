@@ -3,6 +3,7 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener},
@@ -26,6 +27,10 @@ struct Observer {
 
 impl Observer {
     fn new(response: Vec<u8>, delay: Duration) -> Self {
+        Self::routed(move |_| response.clone(), delay)
+    }
+
+    fn routed(respond: impl Fn(&str) -> Vec<u8> + Send + 'static, delay: Duration) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -50,10 +55,9 @@ impl Observer {
                                 Ok(size) => request.extend_from_slice(&buffer[..size]),
                             }
                         }
-                        captured
-                            .lock()
-                            .unwrap()
-                            .push(String::from_utf8_lossy(&request).into_owned());
+                        let request = String::from_utf8_lossy(&request).into_owned();
+                        captured.lock().unwrap().push(request.clone());
+                        let response = respond(&request);
                         thread::sleep(delay);
                         let _ = socket.write_all(&response);
                     }
@@ -236,40 +240,179 @@ fn explicit_url_is_one_get_at_the_given_path_without_config_proxy_or_redirect() 
 }
 
 #[test]
-fn standard_retains_the_http_result_and_explains_unavailable_directory_work() {
-    let origin = Observer::new(
-        response("200 OK", "", "<a href='/app/deeper/'>child</a>"),
+fn standard_keeps_soft404_evidence_and_same_length_real_page_with_bounded_recursion() {
+    let lab = Lab::new();
+    let original = lab.root.path().join("words.txt");
+    fs::write(&original, "known\nreal\nmissing\ndir/\nprivate\nredirect\n").unwrap();
+    let original_for_server = original.clone();
+    let changed = AtomicBool::new(false);
+    let outside = Observer::new(response("200 OK", "", "outside"), Duration::ZERO);
+    let redirect = outside.url("/outside/");
+    let origin = Observer::routed(
+        move |request| {
+            if !changed.swap(true, Ordering::SeqCst) {
+                fs::write(&original_for_server, "changed\n").unwrap();
+            }
+            let path = request.split_whitespace().nth(1).unwrap();
+            if path.ends_with("/redirect") {
+                response(
+                    "302 Found",
+                    &format!("Location: {redirect}\r\n"),
+                    "redirect",
+                )
+            } else if path.ends_with("/known") {
+                response("200 OK", "", "known resource")
+            } else if path.ends_with("/real") {
+                response("200 OK", "", "real page!")
+            } else if path == "/app"
+                || path == "/app/"
+                || path.ends_with("/dir/")
+                || path.ends_with("/dir")
+            {
+                response("200 OK", "", "directory index")
+            } else {
+                response("200 OK", "", "not found!")
+            }
+        },
         Duration::ZERO,
     );
-    let lab = Lab::new();
     let url = origin.url("/app/");
+    let excluded = origin.url("/app/private");
+    let scope = lab.root.path().join("scope.toml");
+    fs::write(
+        &scope,
+        format!("allow = [\"{url}\"]\nexclude = [\"{excluded}\"]\n"),
+    )
+    .unwrap();
     assert_exit(
-        &lab.command(&["scan", &url, "--profile", "standard", "--yes"])
-            .output()
-            .unwrap(),
-        3,
+        &lab.command(&[
+            "scan",
+            "--scope",
+            scope.to_str().unwrap(),
+            "--profile",
+            "standard",
+            "--wordlist",
+            original.to_str().unwrap(),
+            "--task-timeout",
+            "60",
+            "--yes",
+        ])
+        .output()
+        .unwrap(),
+        0,
     );
-    assert_eq!(origin.requests().len(), 1);
     let report = lab.report(&lab.ids()[0]);
-    assert_eq!(report["scan"]["status"], "partial");
+    assert_eq!(report["scan"]["status"], "completed");
+    assert_eq!(fs::read_to_string(original).unwrap(), "changed\n");
+    let requests = origin.requests();
+    let paths: Vec<_> = requests
+        .iter()
+        .map(|request| request.split_whitespace().nth(1).unwrap())
+        .collect();
+    assert!(paths.contains(&"/app/known"));
+    assert!(paths.contains(&"/app/real"));
+    assert!(!paths.iter().any(|path| path.contains("changed")
+        || path.starts_with("/app/private")
+        || path.starts_with("/app/dir/dir/dir")));
+    assert!(
+        paths
+            .iter()
+            .all(|path| *path == "/app" || path.starts_with("/app/"))
+    );
+    assert!(outside.requests().is_empty());
+    let directory_tasks: Vec<_> = report["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|task| task["module"] == "directory_discovery")
+        .collect();
+    assert_eq!(directory_tasks.len(), 3);
+    assert!(
+        directory_tasks
+            .iter()
+            .all(|task| task["status"] == "succeeded")
+    );
+    let responses: Vec<_> = report["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|observation| observation["kind"] == "http_response")
+        .collect();
+    let missing = responses
+        .iter()
+        .find(|response| response["url"] == origin.url("/app/missing"))
+        .unwrap();
+    let real = responses
+        .iter()
+        .find(|response| response["url"] == origin.url("/app/real"))
+        .unwrap();
+    assert_eq!(missing["classification"], "matched");
+    assert_eq!(real["classification"], "distinct");
+    assert_ne!(missing["body_sha256"], real["body_sha256"]);
+    let references = missing["reference_evidence_ids"].as_array().unwrap();
+    assert_eq!(references.len(), 3);
+    assert_eq!(
+        references
+            .iter()
+            .map(|id| id.as_str().unwrap())
+            .collect::<BTreeSet<_>>()
+            .len(),
+        3
+    );
     assert!(
         report["observations"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|o| o["kind"] == "http_response"
-                && o["status"] == 200
-                && o["body_complete"] == true)
+            .any(|observation| observation["kind"] == "directory_candidate"
+                && observation["url"] == missing["url"])
     );
-    let skipped = report["tasks"]
+    let snapshot = report["evidence"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["module"] == "directory_discovery")
-        .expect("explicit omitted stage");
-    assert_eq!(skipped["status"], "skipped");
-    assert!(skipped["started_at"].is_null());
-    assert!(!skipped["detail"].as_str().unwrap().is_empty());
+        .find(|evidence| evidence["path"].as_str().unwrap().ends_with("wordlist.txt"))
+        .unwrap();
+    let saved = fs::read_to_string(lab.data.join(snapshot["path"].as_str().unwrap())).unwrap();
+    assert!(saved.lines().any(|line| line == "known"));
+    assert!(
+        !saved
+            .lines()
+            .any(|line| matches!(line, "changed" | "private"))
+    );
+}
+
+#[test]
+fn unsafe_wordlist_entries_are_rejected_before_any_target_request() {
+    let origin = Observer::new(response("200 OK", "", "forbidden"), Duration::ZERO);
+    let lab = Lab::new();
+    let url = origin.url("/app/");
+    let words = lab.root.path().join("words.txt");
+    for entry in [
+        "../outside",
+        "/outside",
+        "http://127.0.0.1/outside",
+        "//127.0.0.1/outside",
+        "%2fprivate",
+        "known?x=1",
+        "known#fragment",
+    ] {
+        fs::write(&words, format!("known\n{entry}\n")).unwrap();
+        let output = lab
+            .command(&[
+                "scan",
+                &url,
+                "--profile",
+                "standard",
+                "--wordlist",
+                words.to_str().unwrap(),
+                "--yes",
+            ])
+            .output()
+            .unwrap();
+        assert_exit(&output, 2);
+    }
+    assert!(origin.requests().is_empty());
 }
 
 #[test]
