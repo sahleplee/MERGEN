@@ -1,6 +1,6 @@
 # MERGEN
 
-MERGEN, yetkili güvenlik değerlendirmeleri için Rust CLI'sidir. Hedef platform Kali Linux x86_64'tür. P2, RustScan port keşfini Nmap servis tespitine bağlar ve gerçek araçlarla yerel WSL geliştirme kabulünü geçti. Tam Kali VM pilot kabulü henüz yapılmadı.
+MERGEN, yetkili güvenlik değerlendirmeleri için Rust CLI'sidir. Hedef platform Kali Linux x86_64'tür. RustScan → Nmap → HTTP doğrulama ve standard profilde Feroxbuster dizin keşfi sunar. Yerel WSL geliştirme kabulü tam Kali VM pilotundan ayrıdır.
 
 ## Derleme ve kontroller
 
@@ -47,13 +47,13 @@ cargo +1.100.0 run --locked -- scan 127.0.0.1 --ports 18080,18081 --profile quic
 
 Hedefler sırayla işlenir; aynı anda bir ağ görevi çalışır. RustScan'in başarılı boş keşfi Nmap başlatmaz. Büyük port kümeleri Nmap gruplarına bölünürse hedef başına tek ortak servis tespiti bütçesini paylaşır; süre dolduğunda yeni grup başlatılmaz. Bir hedefin araç hatası diğer hedefleri engellemez; bulunan portlar, başarılı servis sonuçları ve ham kanıtlar korunur. Süre/çıktı sınırı veya karışık başarı `partial` durumudur. Port numarası servis kimliği sayılmaz; `table` tahmini ve `probed` tanımlama raporda ayrılır.
 
-Kali paketi `2.4.1-0kali1`, upstream sürüm `2.4.1` kaynaklarındaki Cargo sürümü nedeniyle `2.3.0` bildirir. Genel bir `2.3.0` izni verilmez: yalnız bu bildirimi ve doğrulanmış Kali executable SHA-256 değerini birlikte taşıyan build desteklenir. Hash, bu build'in uyumluluk kimliğidir; güvenlik imzası değildir. 83 otomasyon testi ve gerçek RustScan → Nmap loopback kabulü geçti: HTTP/SSH servisleri kanıtla tanımlandı; timeout denemesi keşif sonuçlarını koruyup kısmi sonuç verdi. Nmap 7.991 geliştirme sürümüdür; hedef Nmap 7.99 uyumluluğu bekliyor.
+Kali paketi `2.4.1-0kali1`, upstream sürüm `2.4.1` kaynaklarındaki Cargo sürümü nedeniyle `2.3.0` bildirir. Genel bir `2.3.0` izni verilmez: yalnız bu bildirimi ve doğrulanmış Kali executable SHA-256 değerini birlikte taşıyan build desteklenir. Hash, bu build'in uyumluluk kimliğidir; güvenlik imzası değildir. Tarihsel P2 teslimatında 83 otomasyon testi ve gerçek RustScan → Nmap loopback kabulü geçti: HTTP/SSH servisleri kanıtla tanımlandı; timeout denemesi keşif sonuçlarını koruyup kısmi sonuç verdi. Nmap 7.991 geliştirme sürümüdür; hedef Nmap 7.99 uyumluluğu bekliyor.
 
-IPv4 ağ akışı hostname/URL kapsamıyla karıştırılmaz. Otomatik web/dizin keşfi tamamlanmadı; `doctor` ve `setup` P4, tam Kali VM pilotu P5'tir. Mevcut ağ davranışı [P2 notlarında](docs/p2.md), tarihsel ölçümler [P1 kabul notlarında](docs/p1.md) yer alır.
+Doğrulanmış HTTP(S) servisleri web akışına kaynak kanıtıyla bağlanır; yalnız port numarası veya tablo tahmini yeterli değildir. `doctor` ve `setup` P4, tam Kali VM pilotu P5'tir. Önceki ağ kabulü [P2 notlarında](docs/p2.md), tarihsel ölçümler [P1 notlarında](docs/p1.md) yer alır.
 
-## Verilen tek URL'yi doğrulama
+## Web ve dizin keşfi
 
-Tam HTTP(S) URL için yalnız bir GET yapılabilir. Başlangıç yolu korunur; yönlendirme, link veya dizin takip edilmez. Hostname önce izinli tek IPv4'e sabitlenir; HTTP Host ve TLS SNI korunur. Bu, tam P3 web keşfi değildir.
+URL/hostname yalnız web yetkisi verir; ayrıca IPv4/CIDR olmadan port taraması başlatmaz. Başlangıç yolu, exclusions ve IPv4 pin'i korunur; Host/TLS SNI değişmez. Redirect ve linkler takip edilmez. `quick` HTTP doğrular; `standard` uygun dizinleri başlangıç yoluna göre en çok iki alt seviyeye kadar keşfeder.
 
 Yerel sunucu çalışırken doğrulanmış CLI biçimi:
 
@@ -61,7 +61,16 @@ Yerel sunucu çalışırken doğrulanmış CLI biçimi:
 cargo +1.100.0 run --locked -- scan http://127.0.0.1:19080/ --profile quick --yes
 ```
 
-`quick` başarılı doğrulamada 0 döndürür. Varsayılan `standard`, HTTP sonucunu korur fakat uygulanmayan dizin aşamasını gerekçeli `skipped` kaydeder ve 3 döndürür. TLS doğrulaması açıktır; yalnız açık `--insecure-tls` seçimi kapatır. `--wordlist` ve `--http-rate` canlı çalışmada desteklenmez. Gereken mevcut araçlar ve 92 testlik doğrulama kaydı [dar URL teslimatı notlarındadır](docs/p3.md).
+Standard örneği:
+
+```sh
+printf 'known\nmissing\ndir/\n' > words.txt
+cargo +1.100.0 run --locked -- scan http://127.0.0.1:19080/app/ --profile standard --wordlist words.txt --http-rate 5 --task-timeout 60 --yes
+```
+
+Son WSL kabulünde 115 test ve ayrıca iki gerçek izolasyon testi geçti. Gerçek URL standard ve RustScan → Nmap → HTTP → Ferox taramaları exit 0 verdi; geçmiş/JSON/kanıt hash'leri eşleşti. Bu yerel geliştirme kabulüdür; tam Kali VM pilotu P5'tir.
+
+Varsayılan küçük SecLists listesi veya standard için `--wordlist words.txt` kullanılır. `--http-rate` 1–5'tir. Her Ferox görevinde normal başlangıç GET'ine ek iki kullanıcı onaylı kontrol isteği önizleme/raporda açıklanır; sonra kelimeler seçilen hızda taranır. Native istekler aynı origin süre/hız bütçesinde, Ferox evreleri arasında bir saniyelik bariyerle yürür. TLS doğrulaması açıktır; `--insecure-tls` tüm web evrelerine uygulanır. İzolasyon önkoşulu başarısızsa HTTP korunur, dizin aşaması gerekçeli kısmi kalır. Güncel kabul kaydı ve sınırlar [P3 notlarındadır](docs/p3.md).
 
 ## Geçmiş ve raporlar
 
