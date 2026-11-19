@@ -421,6 +421,34 @@ fn unsafe_wordlist_entries_are_rejected_before_any_target_request() {
         assert_exit(&output, 2);
     }
     assert!(origin.requests().is_empty());
+    fs::write(&words, "known\n").unwrap();
+    let double_slash = origin.url("/app//");
+    let output = lab
+        .command(&[
+            "scan",
+            &double_slash,
+            "--profile",
+            "standard",
+            "--wordlist",
+            words.to_str().unwrap(),
+            "--task-timeout",
+            "5",
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "unsupported startup normalization was accepted"
+    );
+    assert!(
+        origin.requests().iter().all(|request| request
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .starts_with("/app//")),
+        "startup requests escaped the literal double-slash prefix"
+    );
 }
 
 #[test]
