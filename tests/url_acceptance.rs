@@ -424,6 +424,91 @@ fn unsafe_wordlist_entries_are_rejected_before_any_target_request() {
 }
 
 #[test]
+fn cancelling_real_directory_discovery_keeps_completed_http_evidence() {
+    let origin = Observer::routed(
+        |request| {
+            let path = request.split_whitespace().nth(1).unwrap();
+            response(
+                "200 OK",
+                "",
+                if matches!(path, "/app" | "/app/") {
+                    "index"
+                } else {
+                    "not found!"
+                },
+            )
+        },
+        Duration::ZERO,
+    );
+    let lab = Lab::new();
+    let url = origin.url("/app/");
+    let words = lab.root.path().join("words.txt");
+    fs::write(&words, "one\ntwo\nthree\nfour\n").unwrap();
+    let mut child = lab
+        .command(&[
+            "scan",
+            &url,
+            "--profile",
+            "standard",
+            "--wordlist",
+            words.to_str().unwrap(),
+            "--http-rate",
+            "1",
+            "--task-timeout",
+            "20",
+            "--yes",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !origin
+        .requests()
+        .iter()
+        .any(|request| request.starts_with("GET /app HTTP/1.1\r\n"))
+    {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "Ferox did not reach the local observer: stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    let output = child.wait_with_output().unwrap();
+    assert_exit(&output, 130);
+    let report = lab.report(&lab.ids()[0]);
+    assert_eq!(report["scan"]["status"], "cancelled");
+    assert!(
+        report["observations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|observation| observation["kind"] == "http_response"
+                && observation["body_complete"] == true)
+    );
+    assert!(
+        report["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["module"] == "directory_discovery" && task["status"] == "cancelled")
+    );
+    let count = origin.requests().len();
+    thread::sleep(Duration::from_millis(1100));
+    assert_eq!(
+        origin.requests().len(),
+        count,
+        "directory requests continued after cancellation"
+    );
+}
+
+#[test]
 fn excluded_resolved_ip_and_excluded_path_receive_no_requests() {
     let origin = Observer::new(response("200 OK", "", "forbidden"), Duration::ZERO);
     let lab = Lab::new();
