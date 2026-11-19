@@ -7,6 +7,7 @@ use std::{
     fs,
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener},
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
     sync::{
@@ -122,6 +123,13 @@ impl Lab {
             .env("HOME", self.root.path().join("home"))
             .env("CURL_HOME", self.root.path().join("home"))
             .stdin(Stdio::null());
+        let fixture_bin = self.root.path().join("bin");
+        if fixture_bin.is_dir() {
+            command.env(
+                "PATH",
+                format!("{}:/usr/local/bin:/usr/bin:/bin", fixture_bin.display()),
+            );
+        }
         command
     }
 
@@ -656,4 +664,83 @@ fn self_signed_tls_requires_explicit_choice_and_preserves_hostname_and_sni() {
             .to_ascii_lowercase()
             .contains(&format!("host: localhost:{}\r\n", origin.port))
     );
+}
+
+#[test]
+fn separate_virtual_hosts_keep_their_dns_snapshot_host_and_tls_sni() {
+    let origin = TlsObserver::new();
+    let lab = Lab::new();
+    let bin = lab.root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let resolver = bin.join("getent");
+    fs::write(
+        &resolver,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'getent (fixture) 1.0\n'; exit 0; fi
+[ "$1" = "ahostsv4" ] || exit 91
+case "$2" in a.mergen.test|b.mergen.test) ;; *) exit 92 ;; esac
+printf '%s\n' "$2" >> '{root}/resolver.calls'
+marker='{root}/resolved-'"$2"
+if [ -f "$marker" ]; then address=127.0.0.2; else address=127.0.0.1; touch "$marker"; fi
+printf '%s STREAM %s\n' "$address" "$2"
+"#,
+            root = lab.root.path().display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&resolver, fs::Permissions::from_mode(0o700)).unwrap();
+    let first = format!("https://a.mergen.test:{}/app/", origin.port);
+    let second = format!("https://b.mergen.test:{}/app/", origin.port);
+    let scope = lab.root.path().join("scope.toml");
+    fs::write(&scope, format!("allow = [\"{first}\", \"{second}\"]\n")).unwrap();
+    assert_exit(
+        &lab.command(&[
+            "scan",
+            "--scope",
+            scope.to_str().unwrap(),
+            "--profile",
+            "quick",
+            "--insecure-tls",
+            "--task-timeout",
+            "5",
+            "--yes",
+        ])
+        .output()
+        .unwrap(),
+        0,
+    );
+    let report = lab.report(&lab.ids()[0]);
+    let observed: Vec<_> = report["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|observation| observation["kind"] == "http_response")
+        .collect();
+    assert_eq!(observed.len(), 2);
+    for url in [&first, &second] {
+        let response = observed
+            .iter()
+            .find(|observation| observation["url"] == *url)
+            .unwrap();
+        assert_eq!(response["address"], "127.0.0.1");
+        assert_eq!(response["status"], 200);
+    }
+    assert_ne!(observed[0]["evidence_id"], observed[1]["evidence_id"]);
+    let calls = fs::read_to_string(lab.root.path().join("resolver.calls")).unwrap();
+    assert_eq!(
+        calls.lines().collect::<BTreeSet<_>>(),
+        ["a.mergen.test", "b.mergen.test"].into()
+    );
+    assert_eq!(calls.lines().count(), 2);
+    let requests = fs::read_to_string(origin.root.path().join("requests")).unwrap();
+    for host in ["a.mergen.test", "b.mergen.test"] {
+        assert!(requests.contains(&format!("SNI {host}\n")));
+        assert!(
+            requests
+                .to_ascii_lowercase()
+                .contains(&format!("host: {host}:{}\r\n", origin.port))
+        );
+    }
+    assert_eq!(requests.matches("GET /app/ HTTP/1.1").count(), 2);
 }
