@@ -178,6 +178,11 @@ fn prepared_view_snapshots_words_and_has_no_external_config_or_proxy_environment
     assert_eq!(prepared.smoke_args().last().unwrap(), "--version");
     assert!(!prepared.smoke_args().iter().any(|arg| arg == "--url"));
     let snapshot = prepared.snapshot_path.clone();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(&snapshot).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
     drop(prepared);
     assert!(!snapshot.exists());
 }

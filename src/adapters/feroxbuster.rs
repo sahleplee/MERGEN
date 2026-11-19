@@ -1,10 +1,11 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    fs::{self, File},
-    io::Read,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
     net::Ipv4Addr,
     path::{Path, PathBuf},
 };
@@ -90,7 +91,14 @@ pub fn prepare(
         .tempdir()
         .map_err(|error| error.to_string())?;
     let snapshot_path = directory.path().join("wordlist.txt");
-    fs::write(&snapshot_path, &words).map_err(|error| error.to_string())?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&snapshot_path)
+        .and_then(|mut file| file.write_all(&words))
+        .and_then(|()| fs::set_permissions(&snapshot_path, fs::Permissions::from_mode(0o400)))
+        .map_err(|error| error.to_string())?;
     let wordlist_sha256 = Sha256::digest(&words)
         .iter()
         .map(|byte| format!("{byte:02x}"))
