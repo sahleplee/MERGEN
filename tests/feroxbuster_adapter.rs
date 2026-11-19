@@ -124,7 +124,7 @@ fn captured_completion_statistics_distinguish_success_and_tls_failure_with_exit_
     let stdout = include_bytes!("fixtures/feroxbuster/isolation-kali-2.13.1/http.stdout.jsonl");
     let stderr = include_bytes!("fixtures/feroxbuster/isolation-kali-2.13.1/http.stderr.txt");
     assert_eq!(
-        feroxbuster::parse_completed(stdout, stderr, &url, &allowed(), 5, false)
+        feroxbuster::parse_completed(stdout, stderr, &url, &allowed(), 5, false, 4)
             .unwrap()
             .len(),
         5
@@ -141,7 +141,8 @@ fn captured_completion_statistics_distinguish_success_and_tls_failure_with_exit_
             &https,
             &https_allowed,
             5,
-            true
+            true,
+            4
         )
         .unwrap()
         .len(),
@@ -149,7 +150,9 @@ fn captured_completion_statistics_distinguish_success_and_tls_failure_with_exit_
     );
     let failure =
         include_bytes!("fixtures/feroxbuster/isolation-kali-2.13.1/tls-default-reject.stderr.txt");
-    assert!(feroxbuster::parse_completed(b"", failure, &https, &https_allowed, 5, false).is_err());
+    assert!(
+        feroxbuster::parse_completed(b"", failure, &https, &https_allowed, 5, false, 4).is_err()
+    );
     let failure_json = std::str::from_utf8(failure)
         .unwrap()
         .split("ERROR:")
@@ -162,17 +165,22 @@ fn captured_completion_statistics_distinguish_success_and_tls_failure_with_exit_
             &https,
             &https_allowed,
             5,
-            false
+            false,
+            4
         )
         .is_err()
     );
-    assert!(feroxbuster::parse_completed(stdout, b"", &url, &allowed(), 5, false).is_err());
-    assert!(feroxbuster::parse_completed(stdout, stderr, &url, &allowed(), 1, false).is_err());
-    assert!(feroxbuster::parse_completed(stdout, stderr, &url, &allowed(), 5, true).is_err());
+    assert!(feroxbuster::parse_completed(stdout, b"", &url, &allowed(), 5, false, 4).is_err());
+    assert!(feroxbuster::parse_completed(stdout, stderr, &url, &allowed(), 1, false, 4).is_err());
+    assert!(feroxbuster::parse_completed(stdout, stderr, &url, &allowed(), 5, true, 4).is_err());
+    assert!(feroxbuster::parse_completed(stdout, stderr, &url, &allowed(), 5, false, 5).is_err());
     let raw = std::str::from_utf8(stderr).unwrap();
     for changed in [
         raw.replace("\"errors\":0", "\"errors\":1"),
         raw.replace("\"collect_words\":false", "\"collect_words\":true"),
+        raw.replace("\"requests\":7", "\"requests\":8")
+            .replace("\"expected_per_scan\":5", "\"expected_per_scan\":6")
+            .replace("\"total_expected\":5", "\"total_expected\":6"),
         raw.replace("\"requests\":7", "\"requests\":18446744073709551615")
             .replace(
                 "\"expected_per_scan\":5",
@@ -184,7 +192,7 @@ fn captured_completion_statistics_distinguish_success_and_tls_failure_with_exit_
             ),
     ] {
         assert!(
-            feroxbuster::parse_completed(stdout, changed.as_bytes(), &url, &allowed(), 5, false)
+            feroxbuster::parse_completed(stdout, changed.as_bytes(), &url, &allowed(), 5, false, 4)
                 .is_err()
         );
     }
@@ -196,7 +204,7 @@ fn captured_completion_statistics_distinguish_success_and_tls_failure_with_exit_
         .join("\n")
         .replace("\"resources_discovered\":5", "\"resources_discovered\":0");
     assert!(
-        feroxbuster::parse_completed(b"", metadata_only.as_bytes(), &url, &allowed(), 5, false)
+        feroxbuster::parse_completed(b"", metadata_only.as_bytes(), &url, &allowed(), 5, false, 4)
             .unwrap()
             .is_empty()
     );

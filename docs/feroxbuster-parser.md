@@ -70,7 +70,8 @@ The command additionally writes its supported JSON output to `/dev/stderr`:
 that stream contains effective configuration, duplicate response records and
 the final statistics object (which is not newline-terminated). Completion
 requires exactly one approved configuration and final statistics, one scan,
-all expected word requests plus two startup requests, zero transport/format/
+all approved snapshot words plus the normal base request and two startup
+requests (the caller supplies the approved word count), zero transport/format/
 certificate errors, and matching response counts/content in both streams.
 It also checks the configured rate and TLS exception against the caller's
 settings. No record may follow the final statistics. This distinguishes a

@@ -380,7 +380,12 @@ pub fn parse_completed(
     allowed_urls: &BTreeSet<String>,
     rate: u32,
     insecure_tls: bool,
+    expected_words: usize,
 ) -> Result<Vec<FeroxResponse>, String> {
+    let expected_per_scan = u64::try_from(expected_words)
+        .ok()
+        .and_then(|count| count.checked_add(1))
+        .ok_or("invalid approved Feroxbuster word count")?;
     let responses = parse_jsonl(stdout, expected_url, allowed_urls)?;
     // Ferox's final statistics object is not newline-terminated.
     let mut audit = stderr.to_vec();
@@ -440,7 +445,7 @@ pub fn parse_completed(
             AuditRecord::Statistics(stats) => {
                 if !configured
                     || stats.total_scans != 1
-                    || stats.expected_per_scan == 0
+                    || stats.expected_per_scan != expected_per_scan
                     || stats.total_expected != stats.expected_per_scan
                     || stats.expected_per_scan.checked_add(2) != Some(stats.requests)
                     || stats.resources_discovered != responses.len() as u64
