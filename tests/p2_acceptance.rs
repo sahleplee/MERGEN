@@ -53,14 +53,16 @@ printf '%s -> [%s,%s]\n' "$target" "$port" "$port"
                 "Nmap version 7.991 ( https://nmap.org )",
                 nmap,
                 r#"
+method=probed
 case "$mode:$target" in
   fail:192.0.2.10) printf 'partial xml'; printf 'service detection failed' >&2; exit 9 ;;
   malformed:192.0.2.10) printf '<nmaprun'; exit 0 ;;
   outside-ip:192.0.2.10) target=192.0.2.99 ;;
   outside-port:192.0.2.10) port=9999 ;;
+  table:192.0.2.10) method=table ;;
   timeout:192.0.2.11|cancel:192.0.2.11) printf 'unfinished service detection' >&2; sleep 8; exit 0 ;;
 esac
-printf '<nmaprun scanner="nmap" version="7.991"><host><address addr="%s" addrtype="ipv4"/><ports><port protocol="tcp" portid="%s"><state state="open"/><service name="%s" method="probed"/></port></ports></host><runstats><finished exit="success"/><hosts up="1" down="0" total="1"/></runstats></nmaprun>\n' "$target" "$port" "$service"
+printf '<nmaprun scanner="nmap" version="7.991"><host><address addr="%s" addrtype="ipv4"/><ports><port protocol="tcp" portid="%s"><state state="open"/><service name="%s" method="%s"/></port></ports></host><runstats><finished exit="success"/><hosts up="1" down="0" total="1"/></runstats></nmaprun>\n' "$target" "$port" "$service" "$method"
 "#,
             ),
         ] {
@@ -92,6 +94,9 @@ printf 'invoked\n' >> '{root}/{tool}-'"$target"'.calls'
             &curl,
             r#"#!/bin/sh
 if [ "$1" = "-q" ] && [ "$2" = "--version" ]; then printf 'curl 8.22.0 (fixture)\n'; exit 0; fi
+permitted=false
+for arg do case "$arg" in http://192.0.2.10:18080/) permitted=true ;; esac; done
+[ "$permitted" = true ] || exit 88
 printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n' >&2
 printf 'ok'
 "#,
@@ -252,6 +257,16 @@ fn duplicate_discovery_runs_one_dependent_task_and_preserves_both_targets() {
     );
     assert_eq!(services(&report, A), ["http"]);
     assert_eq!(services(&report, B), ["ssh"]);
+    let responses: Vec<_> = report["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|observation| observation["kind"] == "http_response")
+        .collect();
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0]["url"], "http://192.0.2.10:18080/");
+    assert_eq!(responses[0]["address"], A);
+    assert_eq!(responses[0]["status"], 200);
     for (target, port) in [(A, "18080"), (B, "12222")] {
         assert!(has_discovery(&report, target));
         assert_eq!(lab.calls("rustscan", target), 1);
@@ -291,6 +306,26 @@ fn duplicate_discovery_runs_one_dependent_task_and_preserves_both_targets() {
         );
         assert_eq!(evidence["task_id"], task["dependencies"][0]);
     }
+}
+
+#[test]
+fn port_table_http_guess_does_not_authorize_an_http_task() {
+    let lab = Lab::new("success", "table");
+    let output = lab.scan(&[]).output().unwrap();
+    let report = lab.report(&output, 0, "completed");
+    assert!(report["observations"].as_array().unwrap().iter().any(
+        |observation| observation["kind"] == "service"
+            && observation["address"] == A
+            && observation["name"] == "http"
+            && observation["method"] == "table"
+    ));
+    assert!(
+        !report["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["module"] == "http_verification")
+    );
 }
 
 #[test]
