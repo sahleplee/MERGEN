@@ -157,6 +157,19 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                 };
                 scan::validate(&options).map_err(|error| (2, error))?;
                 println!(
+                    "Approved scope: {}",
+                    serde_json::to_string(&options.scope).map_err(runtime)?
+                );
+                if matches!(profile, Profile::Standard) {
+                    println!(
+                        "Directory wordlist: {} (captured once after confirmation, then filtered per task by scope and depth)",
+                        options.wordlist.as_ref().map_or_else(
+                            || "bundled pinned SecLists list".into(),
+                            |path| path.display().to_string()
+                        )
+                    );
+                }
+                println!(
                     "P3 scan: IPv4 targets={}, web identities={}, profile={:?}, origin budget={}s, native HTTP rate={}/s, active network tasks=1; scoped DNS pins, TLS verification={}, redirects/proxies=off. Standard uses Feroxbuster: one normal base GET plus two user-approved additional startup control GETs per directory task, then selected word rate {}/s; native recursion depth <=2; one-second phase barriers.",
                     options.scope.network.len(),
                     options.scope.web.len(),
