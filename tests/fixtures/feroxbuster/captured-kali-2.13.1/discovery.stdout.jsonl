@@ -1,0 +1,10 @@
+{"type":"response","url":"http://lab.mergen.invalid:19081/app","original_url":"http://lab.mergen.invalid:19081/app","path":"/app","wildcard":false,"status":404,"method":"GET","content_length":51,"line_count":1,"word_count":2,"headers":{"date":"Wed, 18 Nov 2026 20:56:58 GMT","server":"BaseHTTP/0.6 Python/3.14.8"},"extension":"","truncated":false,"timestamp":1795035418.8864965}
+
+{"type":"response","url":"http://lab.mergen.invalid:19081/app/known","original_url":"http://lab.mergen.invalid:19081/app","path":"/app/known","wildcard":false,"status":200,"method":"GET","content_length":51,"line_count":1,"word_count":2,"headers":{"server":"BaseHTTP/0.6 Python/3.14.8","date":"Wed, 18 Nov 2026 20:56:58 GMT"},"extension":"","truncated":false,"timestamp":1795035418.8869672}
+
+{"type":"response","url":"http://lab.mergen.invalid:19081/app/dir/","original_url":"http://lab.mergen.invalid:19081/app","path":"/app/dir/","wildcard":false,"status":200,"method":"GET","content_length":51,"line_count":1,"word_count":2,"headers":{"date":"Wed, 18 Nov 2026 20:56:58 GMT","server":"BaseHTTP/0.6 Python/3.14.8"},"extension":"","truncated":false,"timestamp":1795035418.8874433}
+
+{"type":"response","url":"http://lab.mergen.invalid:19081/app/redirect","original_url":"http://lab.mergen.invalid:19081/app","path":"/app/redirect","wildcard":false,"status":302,"method":"GET","content_length":51,"line_count":1,"word_count":2,"headers":{"server":"BaseHTTP/0.6 Python/3.14.8","location":"http://127.0.0.1:19082/forbidden","date":"Wed, 18 Nov 2026 20:56:59 GMT"},"extension":"","truncated":false,"timestamp":1795035419.889254}
+
+{"type":"response","url":"http://lab.mergen.invalid:19081/app/missing","original_url":"http://lab.mergen.invalid:19081/app","path":"/app/missing","wildcard":false,"status":404,"method":"GET","content_length":51,"line_count":1,"word_count":2,"headers":{"server":"BaseHTTP/0.6 Python/3.14.8","date":"Wed, 18 Nov 2026 20:56:59 GMT"},"extension":"","truncated":false,"timestamp":1795035419.8898706}
+

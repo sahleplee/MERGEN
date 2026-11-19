@@ -1,3 +1,6 @@
 config/rustscan-2.4.1-top1000.txt text eol=lf
 tests/fixtures/rustscan/*.txt text eol=lf
 tests/fixtures/rustscan/captured-kali-2.4.1/* text eol=lf whitespace=-blank-at-eof
+config/web-small.txt -text
+config/SECLISTS-LICENSE.txt -text
+tests/fixtures/feroxbuster/*/* -text whitespace=-blank-at-eof

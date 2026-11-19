@@ -1,0 +1,219 @@
+use mergen::adapters::feroxbuster::{self, FeroxSpec};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, fs, net::Ipv4Addr, path::Path};
+use url::Url;
+
+fn allowed() -> BTreeSet<String> {
+    [
+        "/app",
+        "/app/",
+        "/app/known",
+        "/app/dir/",
+        "/app/redirect",
+        "/app/missing",
+    ]
+    .map(|path| format!("http://lab.mergen.invalid:19081{path}"))
+    .into_iter()
+    .collect()
+}
+
+#[test]
+fn captures_response_records_and_redirect_without_following_or_expanding_scope() {
+    let url = Url::parse("http://lab.mergen.invalid:19081/app/").unwrap();
+    let raw = include_bytes!("fixtures/feroxbuster/captured-kali-2.13.1/discovery.stdout.jsonl");
+    let found = feroxbuster::parse_jsonl(raw, &url, &allowed()).unwrap();
+    assert_eq!(found.len(), 5);
+    let redirect = found
+        .iter()
+        .find(|record| record.url.path() == "/app/redirect")
+        .unwrap();
+    assert_eq!(redirect.status, 302);
+    assert_eq!(
+        redirect.location.as_deref(),
+        Some("http://127.0.0.1:19082/forbidden")
+    );
+    assert!(found.iter().all(|record| !record.body_truncated));
+    let mut excluded = allowed();
+    excluded.remove("http://lab.mergen.invalid:19081/app/known");
+    assert!(feroxbuster::parse_jsonl(raw, &url, &excluded).is_err());
+}
+
+#[test]
+fn rejects_unknown_malformed_partial_foreign_and_non_get_records_atomically() {
+    let url = Url::parse("http://lab.mergen.invalid:19081/app/").unwrap();
+    let valid = r#"{"type":"response","url":"http://lab.mergen.invalid:19081/app/known","status":200,"method":"GET","content_length":2,"headers":{},"truncated":false}"#;
+    for invalid in [
+        valid.replace("GET", "POST"),
+        valid.replace("lab.mergen.invalid", "foreign.invalid"),
+        valid.replace("/app/known", "/sibling"),
+        valid.replace("200", "600"),
+        valid.replace(
+            "\"headers\":{}",
+            "\"headers\":{\"location\":\"x\",\"Location\":\"y\"}",
+        ),
+        valid.replace(
+            "\"method\":\"GET\"",
+            "\"method\":\"GET\",\"method\":\"POST\"",
+        ),
+        r#"{"type":"unknown"}"#.into(),
+        r#"{"type":"response"}"#.into(),
+        "not json".into(),
+    ] {
+        assert!(
+            feroxbuster::parse_jsonl(format!("{valid}\n{invalid}\n").as_bytes(), &url, &allowed())
+                .is_err(),
+            "{invalid}"
+        );
+    }
+    assert!(feroxbuster::parse_jsonl(valid.as_bytes(), &url, &allowed()).is_err());
+    assert!(feroxbuster::parse_jsonl(b"\xff\n", &url, &allowed()).is_err());
+    assert!(
+        feroxbuster::parse_jsonl(
+            b"{\"type\":\"statistics\"}\n{\"type\":\"configuration\"}\n{\"type\":\"log\"}\n",
+            &url,
+            &allowed()
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        feroxbuster::parse_jsonl(b"", &url, &allowed())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn version_banners_require_supported_versions_and_no_extra_output() {
+    assert_eq!(
+        feroxbuster::parse_version(b"feroxbuster 2.13.1\n").as_deref(),
+        Some("2.13.1")
+    );
+    for raw in [
+        b"feroxbuster 2.13.2\n".as_slice(),
+        b"feroxbuster 2.13.1\n\n",
+        b"feroxbuster 2.13.1\nextra",
+    ] {
+        assert!(feroxbuster::parse_version(raw).is_none());
+    }
+    assert!(feroxbuster::parse_bwrap_version(b"bubblewrap 0.13.1\n"));
+    assert!(!feroxbuster::parse_bwrap_version(b"bubblewrap 0.13.2\n"));
+}
+
+#[test]
+fn bundled_words_are_the_exact_pinned_seclists_file() {
+    assert_eq!(
+        Sha256::digest(feroxbuster::DEFAULT_WORDLIST)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+        feroxbuster::DEFAULT_WORDLIST_SHA256
+    );
+    assert_eq!(
+        std::str::from_utf8(feroxbuster::DEFAULT_WORDLIST)
+            .unwrap()
+            .lines()
+            .count(),
+        10
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn prepared_view_snapshots_words_and_has_no_external_config_or_proxy_environment() {
+    let temp = tempfile::tempdir().unwrap();
+    let original = temp.path().join("original.txt");
+    fs::write(&original, "known\ndir/\n").unwrap();
+    let url = Url::parse("https://lab.mergen.invalid:19081/app/").unwrap();
+    let prepared = feroxbuster::prepare(
+        &FeroxSpec {
+            url: &url,
+            pinned_ip: Ipv4Addr::LOCALHOST,
+            wordlist: &original,
+            rate: 1,
+            insecure_tls: true,
+        },
+        Path::new("/bin/true"),
+        Path::new("/bin/true"),
+    )
+    .unwrap();
+    fs::write(&original, "../foreign\n").unwrap();
+    assert_eq!(fs::read(&prepared.snapshot_path).unwrap(), b"known\ndir/\n");
+    assert_eq!(
+        prepared.wordlist_sha256,
+        Sha256::digest(b"known\ndir/\n")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let args: Vec<_> = prepared
+        .args
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .collect();
+    for flag in [
+        "--clearenv",
+        "--no-recursion",
+        "--dont-extract-links",
+        "--dont-filter",
+        "--no-state",
+        "--insecure",
+    ] {
+        assert!(args.iter().any(|arg| arg == flag));
+    }
+    for flag in [
+        "--redirects",
+        "--proxy",
+        "--replay-proxy",
+        "--collect-words",
+        "--collect-extensions",
+        "--collect-backups",
+        "--unshare-net",
+        "--ro-bind-try",
+        "--unshare-user-try",
+    ] {
+        assert!(!args.iter().any(|arg| arg == flag));
+    }
+    assert!(args.windows(2).any(|pair| pair == ["--methods", "GET"]));
+    assert_eq!(prepared.smoke_args().last().unwrap(), "--version");
+    assert!(!prepared.smoke_args().iter().any(|arg| arg == "--url"));
+    let snapshot = prepared.snapshot_path.clone();
+    drop(prepared);
+    assert!(!snapshot.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires installed Kali Feroxbuster 2.13.1 and Bubblewrap 0.13.1"]
+fn real_namespace_mounts_and_executable_version_smoke() {
+    let temp = tempfile::tempdir().unwrap();
+    let words = temp.path().join("words.txt");
+    fs::write(&words, "known\n").unwrap();
+    let url = Url::parse("http://lab.mergen.invalid/app/").unwrap();
+    let prepared = feroxbuster::prepare(
+        &FeroxSpec {
+            url: &url,
+            pinned_ip: Ipv4Addr::LOCALHOST,
+            wordlist: &words,
+            rate: 5,
+            insecure_tls: false,
+        },
+        Path::new("/usr/bin/feroxbuster"),
+        Path::new("/usr/bin/bwrap"),
+    )
+    .unwrap();
+    let output = std::process::Command::new(&prepared.program)
+        .args(prepared.smoke_args())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        feroxbuster::parse_version(&output.stdout).as_deref(),
+        Some("2.13.1")
+    );
+}
