@@ -43,6 +43,16 @@ fn fake_nmap(root: &Path, mode: &str) -> FakeNmap {
     let rustscan = bin.join("rustscan");
     fs::write(&rustscan, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'rustscan 2.4.1\\n'; else printf '127.0.0.1 -> [18080,18081]\\n'; fi\n").unwrap();
     fs::set_permissions(&rustscan, fs::Permissions::from_mode(0o700)).unwrap();
+    let curl = bin.join("curl");
+    fs::write(&curl, r#"#!/bin/sh
+if [ "$1" = "-q" ] && [ "$2" = "--version" ]; then printf 'curl 8.22.0 (fixture)\n'; exit 0; fi
+permitted=false
+for arg do case "$arg" in http://127.0.0.1:18080/|http://127.0.0.1:1/|http://127.0.0.2:18081/) permitted=true ;; esac; done
+[ "$permitted" = true ] || exit 88
+printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n' >&2
+printf 'ok'
+"#).unwrap();
+    fs::set_permissions(curl, fs::Permissions::from_mode(0o700)).unwrap();
     FakeNmap { path: bin, marker }
 }
 
@@ -61,8 +71,16 @@ fn command(root: &Path, data: &Path, fake: &FakeNmap, args: &[&str]) -> Command 
     command
 }
 
-fn scan_args() -> [&'static str; 5] {
-    ["scan", "127.0.0.1", "--ports", "18080,18081", "--yes"]
+fn scan_args() -> [&'static str; 7] {
+    [
+        "scan",
+        "127.0.0.1",
+        "--ports",
+        "18080,18081",
+        "--yes",
+        "--profile",
+        "quick",
+    ]
 }
 
 fn run_scan(root: &Path, data: &Path, fake: &FakeNmap, extra: &[&str]) -> Output {
@@ -138,14 +156,14 @@ fn successful_scan_links_inventory_to_hashed_xml_evidence() {
     assert_eq!(report["tasks"][0]["execution"]["tool_version"], "2.4.1");
     assert_eq!(report["scan"]["status"], "completed");
     assert_eq!(
-        report["scan"]["modules"],
+        serde_json::json!(&report["scan"]["modules"].as_array().unwrap()[..2]),
         serde_json::json!(["rustscan_port_discovery", "nmap_service_detection"])
     );
     assert_eq!(
         report["tasks"][1]["dependencies"][0],
         report["tasks"][0]["id"]
     );
-    assert_eq!(report["observations"].as_array().unwrap().len(), 4);
+    assert_eq!(report["observations"].as_array().unwrap().len(), 5);
     for observation in report["observations"].as_array().unwrap() {
         let id = observation["evidence_id"].as_str().unwrap();
         let item = evidence(&report, id);
@@ -279,6 +297,10 @@ printf '<nmaprun scanner="nmap" version="7.991"><host><address addr="%s" addrtyp
             "--task-timeout",
             "2",
             "--yes",
+            "--profile",
+            "quick",
+            "--ports",
+            &ports,
         ],
     )
     .output()
@@ -419,7 +441,7 @@ fn consent_scope_and_dry_run_rejections_leave_history_uncreated() {
     assert_eq!(preview["available_modules"][0], "rustscan_port_discovery");
     assert_eq!(
         preview["runtime_checks"],
-        "RustScan and Nmap presence and supported versions checked only after confirmation"
+        "Tool versions, DNS IPv4 pins and required isolation are checked only after confirmation; dry-run makes no connections"
     );
     assert!(!data.exists());
     assert!(!fake.marker.exists());

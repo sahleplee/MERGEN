@@ -67,6 +67,9 @@ impl Settings {
             child_url(&base, word).map_err(|error| (2, error.to_string()))?;
             words.insert(word.to_owned());
         }
+        if matches!(options.profile, Profile::Standard) && words.is_empty() {
+            return Err((2, "wordlist has no usable relative paths".into()));
+        }
         Ok(Self {
             timeout: options.timeout.min(Duration::from_secs(1800)),
             rate: options.http_rate,
@@ -207,28 +210,49 @@ pub(crate) async fn run(
     if matches!(report.scan.profile, Profile::Standard) {
         report.scan.modules.push("directory_discovery".into());
     }
-    let curl =
-        program("curl").ok_or_else(|| (2, "curl is required for HTTP verification".into()))?;
-    let version = tool_version(&curl, cancel.clone(), &["-q", "--version"]).await?;
-    let version = std::str::from_utf8(&version)
-        .ok()
-        .and_then(|text| text.lines().next())
-        .filter(|line| line.starts_with("curl 8.22.0 "))
-        .ok_or_else(|| (2, "HTTP verification supports curl 8.22.0".into()))?
-        .to_owned();
+    let curl = program("curl");
+    let version = if let Some(curl) = &curl {
+        match tool_version(curl, cancel.clone(), &["-q", "--version"]).await {
+            Ok(bytes) => std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|text| text.lines().next())
+                .filter(|line| line.starts_with("curl 8.22.0 "))
+                .map(str::to_owned)
+                .ok_or_else(|| (3, "HTTP verification supports curl 8.22.0".into())),
+            Err(error) => Err(error),
+        }
+    } else {
+        Err((3, "curl is required for HTTP verification".into()))
+    };
+    let setup_error = version.as_ref().err().cloned();
     let mut run = WebRun {
         report,
         store,
         path,
         settings,
-        curl,
-        version,
+        curl: curl.unwrap_or_default(),
+        version: version.unwrap_or_default(),
         cancel,
         dns: BTreeMap::new(),
         checked: BTreeMap::new(),
         directories: BTreeSet::new(),
         codes: vec![],
     };
+    if let Some((code, detail)) = setup_error {
+        for seed in seeds {
+            run.skip(
+                "http_verification",
+                seed.url.as_str(),
+                &format!("HTTP prerequisite unavailable: {detail}; earlier results are retained"),
+                seed.parent.into_iter().collect(),
+                if code == 130 { 130 } else { 3 },
+            )?;
+            if code == 130 {
+                break;
+            }
+        }
+        return Ok(run.codes);
+    }
     let mut budgets = BTreeMap::new();
     for (index, seed) in seeds.into_iter().enumerate() {
         if *run.cancel.borrow() {
@@ -597,7 +621,19 @@ impl WebRun<'_> {
                 )?;
                 return Ok(None);
             };
-            let version = tool_version(&getent, self.cancel.clone(), &["--version"]).await?;
+            let version = match tool_version(&getent, self.cancel.clone(), &["--version"]).await {
+                Ok(version) => version,
+                Err((code, detail)) => {
+                    self.skip(
+                        "dns_preparation",
+                        &host,
+                        &format!("system resolver precondition failed: {detail}"),
+                        vec![],
+                        if code == 130 { 130 } else { 3 },
+                    )?;
+                    return Ok(None);
+                }
+            };
             let version = String::from_utf8_lossy(&version)
                 .lines()
                 .next()
@@ -868,7 +904,19 @@ impl WebRun<'_> {
             )?;
             return Ok(vec![]);
         };
-        let version = tool_version(&bwrap, self.cancel.clone(), &["--version"]).await?;
+        let version = match tool_version(&bwrap, self.cancel.clone(), &["--version"]).await {
+            Ok(version) => version,
+            Err((code, detail)) => {
+                self.skip(
+                    "directory_discovery",
+                    base.as_str(),
+                    &format!("Bubblewrap prerequisite failed: {detail}"),
+                    parents,
+                    if code == 130 { 130 } else { 3 },
+                )?;
+                return Ok(vec![]);
+            }
+        };
         if !feroxbuster::parse_bwrap_version(&version) {
             self.skip(
                 "directory_discovery",
@@ -929,6 +977,8 @@ impl WebRun<'_> {
                 .and_then(feroxbuster::parse_version)
                 .is_none()
         {
+            self.report.tasks[smoke.index].detail =
+                Some("isolated executable did not report supported Feroxbuster 2.13.1".into());
             1
         } else {
             smoke.code

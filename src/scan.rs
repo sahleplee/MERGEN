@@ -419,8 +419,10 @@ pub(crate) async fn run_stage(
         source_evidence_ids,
         reason: match module {
             "rustscan_port_discovery" => "discover TCP ports in the approved target and port set",
-            "dns_preparation" => "resolve the explicitly approved URL once to IPv4 before pinning one permitted address",
-            "http_verification" => "send one GET only to the explicitly approved URL and pinned IPv4; do not follow redirects",
+            "dns_preparation" => "snapshot system resolver IPv4 addresses for an approved web identity and pin one permitted address",
+            "http_verification" => "verify one scoped HTTP URL at its pinned IPv4 without following redirects",
+            "ferox_preflight" => "exercise the real Bubblewrap namespace, mount view and isolated Feroxbuster version before directory requests",
+            "directory_discovery" => "discover scope-approved GET paths: one normal base GET plus two user-approved additional startup control GETs, then selected word rate; native tool recursion disabled",
             _ => "identify services only on TCP ports observed by RustScan",
         }.into(),
         status: TaskStatus::Running,
