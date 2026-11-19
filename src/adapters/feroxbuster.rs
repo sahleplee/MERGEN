@@ -193,6 +193,9 @@ pub fn prepare(
             "--no-state",
             "--silent",
             "--json",
+            "--output",
+            "/dev/stderr",
+            "--scan-dir-listings",
             "--timeout",
             "7",
             "--response-size-limit",
@@ -309,4 +312,171 @@ pub fn parse_jsonl(
         }
     }
     Ok(found.into_values().collect())
+}
+
+#[derive(Deserialize)]
+struct AuditConfig {
+    config: String,
+    target_url: String,
+    wordlist: String,
+    proxy: String,
+    replay_proxy: String,
+    client_cert: String,
+    client_key: String,
+    server_certs: Vec<String>,
+    headers: BTreeMap<String, String>,
+    methods: Vec<String>,
+    extensions: Vec<String>,
+    data: Vec<u8>,
+    queries: Vec<(String, String)>,
+    redirects: bool,
+    no_recursion: bool,
+    extract_links: bool,
+    dont_filter: bool,
+    collect_words: bool,
+    collect_extensions: bool,
+    collect_backups: bool,
+    threads: u32,
+    scan_limit: u32,
+    rate_limit: u32,
+    insecure: bool,
+    scan_dir_listings: bool,
+    auto_tune: bool,
+    auto_bail: bool,
+    force_recursion: bool,
+    parallel: u32,
+}
+
+#[derive(Deserialize)]
+struct AuditStatistics {
+    resources_discovered: u64,
+    requests: u64,
+    expected_per_scan: u64,
+    total_expected: u64,
+    total_scans: u64,
+    errors: u64,
+    timeouts: u64,
+    url_format_errors: u64,
+    redirection_errors: u64,
+    connection_errors: u64,
+    request_errors: u64,
+    certificate_errors: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum AuditRecord {
+    Configuration(Box<AuditConfig>),
+    Statistics(AuditStatistics),
+    Response,
+    Log { level: String },
+}
+
+/// Exit 0 is insufficient: Ferox can return 0 after a TLS/connectivity failure.
+pub fn parse_completed(
+    stdout: &[u8],
+    stderr: &[u8],
+    expected_url: &Url,
+    allowed_urls: &BTreeSet<String>,
+    rate: u32,
+    insecure_tls: bool,
+) -> Result<Vec<FeroxResponse>, String> {
+    let responses = parse_jsonl(stdout, expected_url, allowed_urls)?;
+    // Ferox's final statistics object is not newline-terminated.
+    let mut audit = stderr.to_vec();
+    if !audit.ends_with(b"\n") {
+        audit.push(b'\n');
+    }
+    if parse_jsonl(&audit, expected_url, allowed_urls)? != responses {
+        return Err("Feroxbuster stdout/audit responses disagree".into());
+    }
+    let mut configured = false;
+    let mut completed = false;
+    for record in serde_json::Deserializer::from_slice(stderr).into_iter::<AuditRecord>() {
+        if completed {
+            return Err("unexpected record after Feroxbuster completion".into());
+        }
+        match record.map_err(|_| "invalid Feroxbuster completion evidence")? {
+            AuditRecord::Configuration(config) => {
+                if configured
+                    || !(config.target_url == expected_url.as_str()
+                        || Some(config.target_url.as_str())
+                            == expected_url.as_str().strip_suffix('/'))
+                    || !config.config.is_empty()
+                    || config.wordlist != "/app/words.txt"
+                    || !config.proxy.is_empty()
+                    || !config.replay_proxy.is_empty()
+                    || !config.client_cert.is_empty()
+                    || !config.client_key.is_empty()
+                    || !config.server_certs.is_empty()
+                    || !config.headers.is_empty()
+                    || config.methods != ["GET"]
+                    || !config.extensions.is_empty()
+                    || !config.data.is_empty()
+                    || !config.queries.is_empty()
+                    || config.redirects
+                    || !config.no_recursion
+                    || config.extract_links
+                    || !config.dont_filter
+                    || config.collect_words
+                    || config.collect_extensions
+                    || config.collect_backups
+                    || config.threads != 1
+                    || config.scan_limit != 1
+                    || config.rate_limit != rate
+                    || config.insecure != insecure_tls
+                    || !config.scan_dir_listings
+                    || config.auto_tune
+                    || config.auto_bail
+                    || config.force_recursion
+                    || config.parallel != 0
+                {
+                    return Err(
+                        "Feroxbuster effective configuration differs from approved settings".into(),
+                    );
+                }
+                configured = true;
+            }
+            AuditRecord::Statistics(stats) => {
+                if !configured
+                    || stats.total_scans != 1
+                    || stats.expected_per_scan == 0
+                    || stats.total_expected != stats.expected_per_scan
+                    || stats.requests != stats.expected_per_scan.saturating_add(2)
+                    || stats.resources_discovered != responses.len() as u64
+                    || [
+                        stats.errors,
+                        stats.timeouts,
+                        stats.url_format_errors,
+                        stats.redirection_errors,
+                        stats.connection_errors,
+                        stats.request_errors,
+                        stats.certificate_errors,
+                    ]
+                    .iter()
+                    .any(|count| *count != 0)
+                {
+                    return Err(
+                        "Feroxbuster scan did not complete all expected requests without errors"
+                            .into(),
+                    );
+                }
+                completed = true;
+            }
+            AuditRecord::Response => {
+                if !configured {
+                    return Err("Feroxbuster response precedes configuration evidence".into());
+                }
+            }
+            AuditRecord::Log { level } => {
+                if !configured || !matches!(level.as_str(), "MSG" | "INFO" | "DEBUG" | "TRACE") {
+                    return Err("Feroxbuster diagnostic prevents complete success".into());
+                }
+            }
+        }
+    }
+    if !completed {
+        return Err("missing Feroxbuster completion statistics".into());
+    }
+    Ok(responses)
 }

@@ -1,0 +1,10 @@
+{"type":"response","url":"https://lab.mergen.invalid:19083/app","original_url":"https://lab.mergen.invalid:19083/app","path":"/app","wildcard":false,"status":200,"method":"GET","content_length":89,"line_count":1,"word_count":5,"headers":{"date":"Thu, 19 Nov 2026 12:03:37 GMT","content-length":"89","server":"BaseHTTP/0.6 Python/3.14.8"},"extension":"","truncated":false,"timestamp":1795089817.4744952}
+
+{"type":"response","url":"https://lab.mergen.invalid:19083/app/known","original_url":"https://lab.mergen.invalid:19083/app","path":"/app/known","wildcard":false,"status":200,"method":"GET","content_length":89,"line_count":1,"word_count":5,"headers":{"date":"Thu, 19 Nov 2026 12:03:37 GMT","content-length":"89","server":"BaseHTTP/0.6 Python/3.14.8"},"extension":"","truncated":false,"timestamp":1795089817.475814}
+
+{"type":"response","url":"https://lab.mergen.invalid:19083/app/dir/","original_url":"https://lab.mergen.invalid:19083/app","path":"/app/dir/","wildcard":false,"status":200,"method":"GET","content_length":89,"line_count":1,"word_count":5,"headers":{"server":"BaseHTTP/0.6 Python/3.14.8","date":"Thu, 19 Nov 2026 12:03:37 GMT","content-length":"89"},"extension":"","truncated":false,"timestamp":1795089817.4772508}
+
+{"type":"response","url":"https://lab.mergen.invalid:19083/app/redirect","original_url":"https://lab.mergen.invalid:19083/app","path":"/app/redirect","wildcard":false,"status":302,"method":"GET","content_length":89,"line_count":1,"word_count":5,"headers":{"server":"BaseHTTP/0.6 Python/3.14.8","date":"Thu, 19 Nov 2026 12:03:38 GMT","location":"http://127.0.0.1:19082/redirected","content-length":"89"},"extension":"","truncated":false,"timestamp":1795089818.4774103}
+
+{"type":"response","url":"https://lab.mergen.invalid:19083/app/missing","original_url":"https://lab.mergen.invalid:19083/app","path":"/app/missing","wildcard":false,"status":404,"method":"GET","content_length":89,"line_count":1,"word_count":5,"headers":{"date":"Thu, 19 Nov 2026 12:03:38 GMT","server":"BaseHTTP/0.6 Python/3.14.8","content-length":"89"},"extension":"","truncated":false,"timestamp":1795089818.479371}
+

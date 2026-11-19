@@ -118,6 +118,81 @@ fn bundled_words_are_the_exact_pinned_seclists_file() {
     );
 }
 
+#[test]
+fn captured_completion_statistics_distinguish_success_and_tls_failure_with_exit_zero() {
+    let url = Url::parse("http://lab.mergen.invalid:19081/app/").unwrap();
+    let stdout = include_bytes!("fixtures/feroxbuster/isolation-kali-2.13.1/http.stdout.jsonl");
+    let stderr = include_bytes!("fixtures/feroxbuster/isolation-kali-2.13.1/http.stderr.txt");
+    assert_eq!(
+        feroxbuster::parse_completed(stdout, stderr, &url, &allowed(), 5, false)
+            .unwrap()
+            .len(),
+        5
+    );
+    let https = Url::parse("https://lab.mergen.invalid:19083/app/").unwrap();
+    let https_allowed = allowed()
+        .into_iter()
+        .map(|value| value.replace("http:", "https:").replace(":19081", ":19083"))
+        .collect();
+    assert_eq!(
+        feroxbuster::parse_completed(
+            include_bytes!("fixtures/feroxbuster/isolation-kali-2.13.1/tls-insecure.stdout.jsonl"),
+            include_bytes!("fixtures/feroxbuster/isolation-kali-2.13.1/tls-insecure.stderr.txt"),
+            &https,
+            &https_allowed,
+            5,
+            true
+        )
+        .unwrap()
+        .len(),
+        5
+    );
+    let failure =
+        include_bytes!("fixtures/feroxbuster/isolation-kali-2.13.1/tls-default-reject.stderr.txt");
+    assert!(feroxbuster::parse_completed(b"", failure, &https, &https_allowed, 5, false).is_err());
+    let failure_json = std::str::from_utf8(failure)
+        .unwrap()
+        .split("ERROR:")
+        .next()
+        .unwrap();
+    assert!(
+        feroxbuster::parse_completed(
+            b"",
+            failure_json.as_bytes(),
+            &https,
+            &https_allowed,
+            5,
+            false
+        )
+        .is_err()
+    );
+    assert!(feroxbuster::parse_completed(stdout, b"", &url, &allowed(), 5, false).is_err());
+    assert!(feroxbuster::parse_completed(stdout, stderr, &url, &allowed(), 1, false).is_err());
+    assert!(feroxbuster::parse_completed(stdout, stderr, &url, &allowed(), 5, true).is_err());
+    let raw = std::str::from_utf8(stderr).unwrap();
+    for changed in [
+        raw.replace("\"errors\":0", "\"errors\":1"),
+        raw.replace("\"collect_words\":false", "\"collect_words\":true"),
+    ] {
+        assert!(
+            feroxbuster::parse_completed(stdout, changed.as_bytes(), &url, &allowed(), 5, false)
+                .is_err()
+        );
+    }
+    // Synthetic all-unreported-status result: complete/error-free statistics can prove an empty result.
+    let metadata_only = raw
+        .lines()
+        .filter(|line| !line.contains("\"type\":\"response\""))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("\"resources_discovered\":5", "\"resources_discovered\":0");
+    assert!(
+        feroxbuster::parse_completed(b"", metadata_only.as_bytes(), &url, &allowed(), 5, false)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn prepared_view_snapshots_words_and_has_no_external_config_or_proxy_environment() {
@@ -221,4 +296,39 @@ fn real_namespace_mounts_and_executable_version_smoke() {
         feroxbuster::parse_version(&output.stdout).as_deref(),
         Some("2.13.1")
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the real Bubblewrap mount/user namespaces in the Kali lab"]
+fn real_mount_view_hides_all_config_locations_and_rejects_wordlist_writes() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let words = temp.path().join("words.txt");
+    fs::write(&words, "known\n").unwrap();
+    let url = Url::parse("http://lab.mergen.invalid/app/").unwrap();
+    let prepared = feroxbuster::prepare(
+        &FeroxSpec {
+            url: &url,
+            pinned_ip: Ipv4Addr::LOCALHOST,
+            wordlist: &words,
+            rate: 5,
+            insecure_tls: false,
+        },
+        Path::new("/bin/sh"),
+        Path::new("/usr/bin/bwrap"),
+    )
+    .unwrap();
+    // Allow host writes so this test isolates the mount's read-only property.
+    fs::set_permissions(&prepared.snapshot_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut args = prepared.smoke_args();
+    args.pop();
+    args.extend(["-c".into(), "if printf changed > /app/words.txt; then exit 99; fi; test ! -e /etc/feroxbuster/ferox-config.toml && test ! -e /home/.config/feroxbuster/ferox-config.toml && test ! -e /app/ferox-config.toml && test ! -e /work/ferox-config.toml".into()]);
+    let output = std::process::Command::new(&prepared.program)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Read-only file system"));
+    assert_eq!(fs::read(&prepared.snapshot_path).unwrap(), b"known\n");
 }

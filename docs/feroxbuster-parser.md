@@ -50,7 +50,9 @@ kernel network egress boundary**.
 
 The generated Ferox command uses one URL, GET, one thread, one scan, the
 approved local wordlist, no recursion, no link extraction, no wildcard filtering,
-no state files and JSON-only output. Redirects, replay/proxy, dynamic word,
+no state files and JSON-only output. `--scan-dir-listings` keeps the approved
+word scan running even when the page looks like a directory index; recursion
+and link extraction remain disabled. Redirects, replay/proxy, dynamic word,
 extension and backup collection remain disabled by clean defaults. The caller
 enforces the shared origin deadline and cancellation with the existing runner.
 The same prepared wrapper with `--version` is a real namespace/mount/executable
@@ -62,8 +64,17 @@ approved URL set can produce observations. Unknown or malformed records,
 foreign origins, unapproved URLs, non-GET methods, invalid headers and conflicting
 duplicates fail atomically. Redirect destinations are retained as strings and
 are never followed by the adapter. Body truncation is retained explicitly.
-Normal exit 0 and complete stdout/stderr capture are prerequisites to successful
-parsing; the parser cannot prove process completion from JSONL alone.
+Normal exit 0 and complete stdout/stderr capture are prerequisites. Production
+uses `parse_completed`, not the lower-level response-only `parse_jsonl` helper.
+The command additionally writes its supported JSON output to `/dev/stderr`:
+that stream contains effective configuration, duplicate response records and
+the final statistics object (which is not newline-terminated). Completion
+requires exactly one approved configuration and final statistics, one scan,
+all expected word requests plus two startup requests, zero transport/format/
+certificate errors, and matching response counts/content in both streams.
+It also checks the configured rate and TLS exception against the caller's
+settings. No record may follow the final statistics. This distinguishes a
+complete empty result from a scan that never connected.
 
 The user explicitly permits the same-origin slashless `/app` startup check for
 an `/app/` target. This does not authorize sibling paths or other origins.
@@ -104,10 +115,29 @@ The former test treated slashless `/app` as disallowed and its final assertion
 failed; the later user decision explicitly permits that same-origin spelling.
 The original capture bytes and exit records were preserved unchanged.
 
-Neither capture is a complete four-config-location, TLS, mutated-wordlist or
-integrated P3 acceptance matrix. Those checks are performed separately before
-claiming full P3 development acceptance. Source-derived negative parser tests
+`isolation-kali-2.13.1` uses the actual Rust `prepare` command, with hostile
+private XDG, executable-side and cwd configs plus proxy/custom-CA environment
+variables. The approved source wordlist was changed after preparation to include
+traversal and an observer URL; all three runs retained the original snapshot.
+Plain HTTP and explicit insecure TLS each made seven approved GETs, with zero
+redirect/link/proxy observer requests and no leaked Authorization/Cookie/custom
+headers. A directory-index title did not prevent word scanning. HTTPS retained
+Host and the `lab.mergen.invalid` TLS SNI name. Default verification rejected
+the self-signed server before sending an HTTP request, even though Ferox exited
+0. Its raw completion statistics show one certificate error and zero scans;
+the completion parser rejects this result. Regression tests also reject its
+statistics after removing the trailing human-readable error, so rejection does
+not rely only on malformed JSON.
+
+No actual OS `/etc` config was modified. The global location is verified by the
+final mount-view test (all four config paths absent), not by replacing the real
+global file with hostile content. A separate real mount test deliberately makes
+the host snapshot writable, then proves the inner bind still rejects writes.
+The initial nested-lab attempt hit an execution permission error and was
+abandoned; it is not an additional product precondition. The final successful
+measurements use one namespace layer. These are direct adapter tests, not the
+integrated P3 acceptance matrix. Source-derived negative parser tests
 are synthetic test inputs, not captured scans. Tests exercise malformed data,
 scope rejection, snapshot mutation, version gates and exact bundled wordlist
 identity without running network scans. An explicitly ignored test runs the real
-namespace/executable version smoke check when requested in the Kali lab.
+namespace/executable and mount checks when requested in the Kali lab.
