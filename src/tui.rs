@@ -34,28 +34,28 @@ const FORM_FIELDS: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
-    System,
     NewScan,
     LiveScan,
     History,
+    System,
 }
 
 impl Tab {
     pub fn index(self) -> usize {
         match self {
-            Self::System => 0,
-            Self::NewScan => 1,
-            Self::LiveScan => 2,
-            Self::History => 3,
+            Self::NewScan => 0,
+            Self::LiveScan => 1,
+            Self::History => 2,
+            Self::System => 3,
         }
     }
 
     fn from_index(index: usize) -> Self {
         match index % 4 {
-            0 => Self::System,
-            1 => Self::NewScan,
-            2 => Self::LiveScan,
-            _ => Self::History,
+            0 => Self::NewScan,
+            1 => Self::LiveScan,
+            2 => Self::History,
+            _ => Self::System,
         }
     }
 
@@ -351,7 +351,7 @@ impl App {
         Self {
             data_dir,
             lang,
-            tab: Tab::System,
+            tab: Tab::NewScan,
             modal: Modal::None,
             should_quit: false,
             tick: 0,
@@ -459,20 +459,20 @@ impl App {
                 return None;
             }
             KeyCode::Char('1') | KeyCode::F(1) => {
-                self.tab = Tab::System;
-                return None;
-            }
-            KeyCode::Char('2') | KeyCode::F(2) => {
                 self.tab = Tab::NewScan;
                 return None;
             }
-            KeyCode::Char('3') | KeyCode::F(3) => {
+            KeyCode::Char('2') | KeyCode::F(2) => {
                 self.tab = Tab::LiveScan;
                 return None;
             }
-            KeyCode::Char('4') | KeyCode::F(4) => {
+            KeyCode::Char('3') | KeyCode::F(3) => {
                 self.tab = Tab::History;
                 return Some(AppAction::RefreshHistory);
+            }
+            KeyCode::Char('4') | KeyCode::F(4) => {
+                self.tab = Tab::System;
+                return None;
             }
             KeyCode::Tab => {
                 self.tab = self.tab.next();
@@ -561,11 +561,11 @@ impl App {
                     return Some(AppAction::LoadReport(id));
                 }
                 KeyCode::Left | KeyCode::Char('[') => {
-                    self.history.sub_tab = (self.history.sub_tab + 3) % 4;
+                    self.history.sub_tab = (self.history.sub_tab + 4) % 5;
                     self.history.detail_scroll = 0;
                 }
                 KeyCode::Right | KeyCode::Char(']') => {
-                    self.history.sub_tab = (self.history.sub_tab + 1) % 4;
+                    self.history.sub_tab = (self.history.sub_tab + 1) % 5;
                     self.history.detail_scroll = 0;
                 }
                 KeyCode::PageDown | KeyCode::Char('J') => {
@@ -639,9 +639,9 @@ impl App {
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
         let tr = self.lang.is_tr();
         let titles = if tr {
-            vec!["1: Sistem", "2: Yeni Tarama", "3: Canlı Akış", "4: Geçmiş"]
+            vec!["1: Yeni Tarama", "2: Canlı Akış", "3: Geçmiş", "4: Sistem"]
         } else {
-            vec!["1: System", "2: New Scan", "3: Live", "4: History"]
+            vec!["1: New Scan", "2: Live", "3: History", "4: System"]
         };
         let status_badge = if self.live.running {
             let sp = SPINNER[(self.tick as usize) % SPINNER.len()];
@@ -651,6 +651,34 @@ impl App {
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             )
+        } else if self.doctor_loading {
+            let sp = SPINNER[(self.tick as usize) % SPINNER.len()];
+            Span::styled(
+                format!(" {sp} {} ", if tr { "TR" } else { "EN" }),
+                Style::default().fg(Color::Cyan),
+            )
+        } else if let Some(doc) = &self.doctor {
+            if doc.ok {
+                Span::styled(
+                    format!(
+                        " {} [{}] ",
+                        if tr { "HAZIR" } else { "READY" },
+                        if tr { "TR" } else { "EN" }
+                    ),
+                    Style::default()
+                        .fg(Color::Green)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                Span::styled(
+                    format!(
+                        " {} [{}] ",
+                        if tr { "EKSİK" } else { "MISSING" },
+                        if tr { "TR" } else { "EN" }
+                    ),
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                )
+            }
         } else {
             Span::styled(
                 format!(" [{}] ", if tr { "TR" } else { "EN" }),
@@ -1118,9 +1146,9 @@ impl App {
                 if tr { "Raporu Aç" } else { "Open Report" }
             )
         } else if tr {
-            " Aktif tarama yok. Başlatmak için [2: Yeni Tarama] sekmesine geçin.".into()
+            " Aktif tarama yok. Başlatmak için [1: Yeni Tarama] sekmesine geçin.".into()
         } else {
-            " No active scan. Switch to [2: New Scan] to launch one.".into()
+            " No active scan. Switch to [1: New Scan] to launch one.".into()
         };
         let bar = Paragraph::new(summary_text).block(Block::default().borders(Borders::ALL).title(
             if tr {
@@ -1267,12 +1295,19 @@ impl App {
             .split(cols[1]);
 
         let sub_titles = if tr {
-            vec!["Özet", "Port & Servis", "HTTP & Dizin", "Görev & Kanıt"]
+            vec![
+                "Özet",
+                "Port & Servis",
+                "HTTP & Dizin",
+                "CVE Adayları",
+                "Görev & Kanıt",
+            ]
         } else {
             vec![
                 "Summary",
                 "Ports & Services",
                 "HTTP & Dirs",
+                "CVE Candidates",
                 "Tasks & Evidence",
             ]
         };
@@ -1325,6 +1360,8 @@ impl App {
                             name,
                             method,
                             tls,
+                            product,
+                            version,
                             ..
                         } => {
                             let m = match (method, tr) {
@@ -1333,9 +1370,15 @@ impl App {
                                 (ServiceMethod::Probed, false) => "probed",
                                 (ServiceMethod::Table, false) => "table guess",
                             };
+                            let detail = match (product.as_deref(), version.as_deref()) {
+                                (Some(p), Some(v)) => format!(" ({p} {v})"),
+                                (Some(p), None) => format!(" ({p})"),
+                                (None, Some(v)) => format!(" ({v})"),
+                                (None, None) => String::new(),
+                            };
                             let tls_s = if *tls { " [TLS]" } else { "" };
                             out.push_str(&format!(
-                                "[SVC] {address}:{port} -> {name}{tls_s} [{m}]\n"
+                                "[SVC] {address}:{port} -> {name}{detail}{tls_s} [{m}]\n"
                             ));
                         }
                         _ => {}
@@ -1383,6 +1426,39 @@ impl App {
                 } else {
                     out
                 }
+            }
+            3 => {
+                if rep.findings.is_empty() {
+                    return if tr {
+                        "Doğrulanmış (probed) servis sürümü/CPE üzerinden eşleşen CVE adayı bulunmadı.\nNot: Port tablosu tahminleri (table) CVE eşleştirmesinde kullanılmaz.".into()
+                    } else {
+                        "No CVE candidates matched probed service versions/CPEs.\nNote: Port-table guesses (table) are excluded from CVE matching.".into()
+                    };
+                }
+                let mut out = String::new();
+                for f in &rep.findings {
+                    let sev = display::severity_label(f.severity, self.lang);
+                    let kev = if f.kev { " [KEV]" } else { "" };
+                    let cvss = f.cvss.map(|c| format!(" CVSS {c:.1}")).unwrap_or_default();
+                    let summary = if tr { &f.summary_tr } else { &f.summary_en };
+                    out.push_str(&format!(
+                        "[{sev}] {}{kev}{cvss} | {} ({})\n  {} [{}]\n",
+                        f.id,
+                        f.target,
+                        f.service,
+                        summary,
+                        display::finding_status_label(f.status, self.lang)
+                    ));
+                    if f.backport_possible {
+                        out.push_str(if tr {
+                            "  ! Dağıtım backport yaması olabilir; doğrulama gerekir.\n"
+                        } else {
+                            "  ! Distro backport patch may apply; verification required.\n"
+                        });
+                    }
+                    out.push('\n');
+                }
+                out
             }
             _ => {
                 let mut out = String::new();

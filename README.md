@@ -97,15 +97,17 @@ sh scripts/package-pilot.sh
 - Örnek Schema 1 rapor: [docs/example-report.json](docs/example-report.json)
 - 3 tekrarlı pilot kabul kaydı: [docs/p5.md](docs/p5.md)
 
-## Etkileşimli TUI ve CLI
+## Etkileşimli TUI, CLI ve çevrimdışı CVE adayları
 
-Etkileşimli tam ekran arayüz için (TTY gerektirir):
+Parametre vermeden `mergen` (veya `mergen tui`) çalıştırmak tam ekran TUI'yi doğrudan **`1: Yeni Tarama`** sekmesinde açar (TTY gerektirir). Parametreli çağrılar CLI olarak çalışır.
 
 ```sh
-mergen tui
+mergen                    # tam ekran TUI (1: Yeni Tarama)
+mergen cve status         # çevrimdışı CVE & CISA KEV durumu
+mergen cve lookup openssh 8.2p1
 ```
 
-4 sekme sunar (`1: Sistem`, `2: Yeni Tarama`, `3: Canlı Akış`, `4: Geçmiş`); `l` tuşuyla TR/EN değiştirilir, `?` yardım açar, `q` çıkar. Standart CLI çıktıları TTY üzerinde renklidir (`NO_COLOR=1` ile kapatılabilir).
+Sekmeler: `1: Yeni Tarama`, `2: Canlı Akış`, `3: Geçmiş` (`CVE Adayları` alt sekmesi dahil), `4: Sistem`. `l` tuşuyla TR/EN değiştirilir, `?` yardım açar, `q` çıkar. Nmap'in yalnız aktif probla (`probed`) doğruladığı sürüm/CPE kayıtları çevrimdışı katalogla eşleştirilip `needs_verification`/`potential` CVE **adayı** (backport uyarılı) olarak raporlanır; tarama sırasında internete çıkılmaz. Standart CLI çıktıları TTY üzerinde renklidir (`NO_COLOR=1` ile kapatılabilir).
 
 ## Geçmiş, raporlar ve dil desteği
 

@@ -132,6 +132,49 @@ pub enum ServiceMethod {
     Probed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Critical,
+    High,
+    Medium,
+    Low,
+    Info,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingStatus {
+    Potential,
+    NeedsVerification,
+    Confirmed,
+    NotAffected,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Finding {
+    pub id: String,
+    pub target: String,
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_cpe: Option<String>,
+    pub severity: Severity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cvss: Option<f32>,
+    #[serde(default)]
+    pub kev: bool,
+    pub status: FindingStatus,
+    #[serde(default)]
+    pub backport_possible: bool,
+    pub summary_tr: String,
+    pub summary_en: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_evidence_ids: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Observation {
@@ -147,6 +190,14 @@ pub enum Observation {
         method: ServiceMethod,
         #[serde(default)]
         tls: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        product: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extrainfo: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cpes: Vec<String>,
         evidence_id: String,
     },
     DnsResolution {
@@ -187,4 +238,6 @@ pub struct Report {
     pub tasks: Vec<Task>,
     pub observations: Vec<Observation>,
     pub evidence: Vec<Evidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
 }

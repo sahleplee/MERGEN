@@ -51,6 +51,7 @@ fn report() -> Report {
             location: None,
             truncated: false,
         }],
+        findings: vec![],
     }
 }
 

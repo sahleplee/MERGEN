@@ -15,16 +15,30 @@ Binary `./bin/mergen` konumundadır. İsterseniz `$HOME/.local/bin` veya `PATH` 
 
 ## 1.5. Etkileşimli Terminal Arayüzü (TUI)
 
-MERGEN tam ekran, klavye odaklı bir terminal arayüzü (`ratatui`) sunar (etkileşimli bir TTY gerekir):
+Parametre vermeden doğrudan `mergen` (veya `mergen tui`) çalıştırıldığında etkileşimli bir TTY üzerinde tam ekran TUI açılır ve doğrudan **`1: Yeni Tarama`** sekmesinde başlar. Parametreli çağrılar normal CLI olarak çalışır.
 
 ```sh
+./bin/mergen
 ./bin/mergen tui
 ./bin/mergen --lang en tui
 ```
 
-Sekmeler: `1: Sistem` (`doctor` envanteri), `2: Yeni Tarama` (canlı kapsam doğrulamalı form + onay penceresi), `3: Canlı Akış` (görev durumu, süre ve iptal `[c]`), `4: Geçmiş` (kayıtlı taramalar, alt sekmeler ve `[e]` ile JSON dışa aktarma). `l` tuşu anlık TR/EN dil değiştirir, `?` kısayol yardımını açar, `q` çıkar.
+Sekmeler: `1: Yeni Tarama` (canlı kapsam doğrulamalı form + onay penceresi), `2: Canlı Akış` (görev durumu, süre ve iptal `[c]`), `3: Geçmiş` (`Özet`, `Port & Servis`, `HTTP & Dizin`, `CVE Adayları`, `Görev & Kanıt` alt sekmeleri ve `[e]` ile JSON dışa aktarma), `4: Sistem` (`doctor` envanteri). `l` tuşu anlık TR/EN dil değiştirir, `?` kısayol yardımını açar, `q` çıkar.
 
 Standart CLI çıktıları yalnızca etkileşimli terminalde (TTY) ve `NO_COLOR` tanımlı değilken ANSI renklendirmesi kullanır.
+
+## 1.6. Çevrimdışı CVE aday eşleştirme
+
+Nmap aktif probla (`probed`) sürüm veya CPE bulduğunda, tarama **internete çıkmadan** gömülü/yerel CVE kataloğuyla eşleştirme yapar. Port tablosu tahminleri (`table`) asla CVE üretmez; tüm eşleşmeler `needs_verification` veya `potential` (kesin değil) olarak işaretlenir ve dağıtım backport uyarısı taşır.
+
+```sh
+./bin/mergen cve status
+./bin/mergen cve lookup openssh 8.2p1
+./bin/mergen cve lookup cpe:/a:apache:http_server:2.4.49
+./bin/mergen cve import custom-catalog.json
+./bin/mergen cve update --dry-run
+./bin/mergen cve update
+```
 
 ## 2. Önkoşul kontrolü ve kurulum
 

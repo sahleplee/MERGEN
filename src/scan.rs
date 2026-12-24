@@ -268,6 +268,7 @@ async fn execute_confirmed(
         tasks: vec![],
         observations: vec![],
         evidence: vec![],
+        findings: vec![],
     };
     store.save(&report).map_err(storage_error)?;
     let _ = artifact_tempdir.keep();
@@ -405,6 +406,8 @@ async fn execute_confirmed(
                 .await?,
         );
     }
+    report.findings =
+        crate::cve::match_observations(&report.observations, Some(&options.data_directory));
         Ok(codes)
     }.await;
     finalize_report(&mut report, store, result)
@@ -1001,6 +1004,7 @@ mod tests {
                 evidence_id: "retained".into(),
             }],
             evidence: vec![],
+            findings: vec![],
         };
         let result = super::finalize_report(
             &mut report,

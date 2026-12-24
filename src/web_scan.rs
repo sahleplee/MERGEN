@@ -165,6 +165,7 @@ pub(crate) async fn execute(
         tasks: vec![],
         observations: vec![],
         evidence: vec![],
+        findings: vec![],
     };
     store.save(&report).map_err(error)?;
     let path = directory.keep();
@@ -303,6 +304,7 @@ fn seeds(report: &Report) -> Vec<Seed> {
             method: ServiceMethod::Probed,
             tls,
             evidence_id,
+            ..
         } = observation
         else {
             continue;

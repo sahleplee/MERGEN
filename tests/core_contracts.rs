@@ -76,6 +76,10 @@ fn report_observation_preserves_service_evidence_method() {
         name: "http".into(),
         method: ServiceMethod::Table,
         tls: false,
+        product: None,
+        version: None,
+        extrainfo: None,
+        cpes: vec![],
         evidence_id: "sample".into(),
     })
     .unwrap();

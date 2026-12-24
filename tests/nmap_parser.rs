@@ -36,8 +36,25 @@ fn parses_captured_loopback_output_and_preserves_version() {
     ));
     assert!(matches!(
         result.observations[1],
-        Observation::Service { address, port, ref name, method: ServiceMethod::Probed, ref evidence_id, .. }
-            if address == Ipv4Addr::LOCALHOST && port.get() == 18080 && name == "http" && evidence_id == EVIDENCE
+        Observation::Service {
+            address,
+            port,
+            ref name,
+            method: ServiceMethod::Probed,
+            ref product,
+            ref version,
+            ref extrainfo,
+            ref cpes,
+            ref evidence_id,
+            ..
+        } if address == Ipv4Addr::LOCALHOST
+            && port.get() == 18080
+            && name == "http"
+            && product.as_deref() == Some("SimpleHTTPServer")
+            && version.as_deref() == Some("0.6")
+            && extrainfo.as_deref() == Some("Python 3.14.8")
+            && cpes.as_slice() == ["cpe:/a:python:simplehttpserver:0.6"]
+            && evidence_id == EVIDENCE
     ));
 }
 

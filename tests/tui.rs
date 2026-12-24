@@ -8,8 +8,8 @@ use mergen::{
         WordlistCheck,
     },
     model::{
-        Observation, Profile, REPORT_SCHEMA_VERSION, Report, Scan, ScanStatus, ServiceMethod, Task,
-        TaskStatus,
+        Finding, FindingStatus, Observation, Profile, REPORT_SCHEMA_VERSION, Report, Scan,
+        ScanStatus, ServiceMethod, Severity, Task, TaskStatus,
     },
     scan::ScanEvent,
     scope::Scope,
@@ -118,9 +118,28 @@ fn sample_report() -> Report {
             name: "http".into(),
             method: ServiceMethod::Probed,
             tls: false,
+            product: Some("Apache httpd".into()),
+            version: Some("2.4.49".into()),
+            extrainfo: None,
+            cpes: vec!["cpe:/a:apache:http_server:2.4.49".into()],
             evidence_id: "ev-1".into(),
         }],
         evidence: vec![],
+        findings: vec![Finding {
+            id: "CVE-2021-41773".into(),
+            target: "127.0.0.1:18080".into(),
+            service: "Apache httpd 2.4.49".into(),
+            matched_cpe: Some("cpe:/a:apache:http_server:2.4.49".into()),
+            severity: Severity::High,
+            cvss: Some(7.5),
+            kev: true,
+            status: FindingStatus::NeedsVerification,
+            backport_possible: true,
+            summary_tr: "Path traversal testi".into(),
+            summary_en: "Path traversal test".into(),
+            reference: None,
+            source_evidence_ids: vec!["ev-1".into()],
+        }],
     }
 }
 
@@ -160,15 +179,19 @@ fn tui_renders_all_tabs_and_modals_in_turkish_and_english() {
     });
     app.history.loaded_report = Some(report);
 
-    // Tab 1: System (Turkish)
+    // Default tab must be NewScan (1: Yeni Tarama).
+    assert_eq!(app.tab, Tab::NewScan);
+
+    // Tab 4: System (Turkish)
+    app.tab = Tab::System;
     terminal.draw(|f| app.draw(f)).unwrap();
     let sys_tr = buffer_text(&terminal);
     for needle in [
         "MERGEN",
-        "Sistem",
         "Yeni Tarama",
         "Canlı Akış",
         "Geçmiş",
+        "Sistem",
         "HAZIR",
         "rustscan",
         "Bubblewrap",
@@ -202,12 +225,19 @@ fn tui_renders_all_tabs_and_modals_in_turkish_and_english() {
     terminal.draw(|f| app.draw(f)).unwrap();
     assert!(buffer_text(&terminal).contains("Tarama Durumu"));
 
-    // Tab 4: History
+    // Tab 3: History (and CVE Adayları sub-tab)
     app.tab = Tab::History;
     terminal.draw(|f| app.draw(f)).unwrap();
     let hist_tr = buffer_text(&terminal);
     assert!(hist_tr.contains("scan-tui01"), "{hist_tr}");
     assert!(hist_tr.contains("Özet"), "{hist_tr}");
+    assert!(hist_tr.contains("CVE Adayları"), "{hist_tr}");
+    app.history.sub_tab = 3;
+    terminal.draw(|f| app.draw(f)).unwrap();
+    let cve_tr = buffer_text(&terminal);
+    assert!(cve_tr.contains("CVE-2021-41773"), "{cve_tr}");
+    assert!(cve_tr.contains("YÜKSEK"), "{cve_tr}");
+    assert!(cve_tr.contains("backport"), "{cve_tr}");
 
     // Toggle language to English with 'l'
     app.handle_key(key(KeyCode::Char('l')));

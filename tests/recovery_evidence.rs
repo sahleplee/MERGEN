@@ -49,6 +49,7 @@ fn report(id: &str, path: PathBuf) -> Report {
             location: None,
             truncated: false,
         }],
+        findings: vec![],
     }
 }
 

@@ -1,6 +1,10 @@
 use crate::{
+    cve::{CatalogStatus, ImportSummary},
     doctor::DoctorReport,
-    model::{Limits, Observation, Profile, Report, Scan, ScanStatus, ServiceMethod, TaskStatus},
+    model::{
+        Finding, FindingStatus, Limits, Observation, Profile, Report, Scan, ScanStatus,
+        ServiceMethod, Severity, TaskStatus,
+    },
     scope::{Scope, WebTarget},
     setup::{PackageChange, SetupPlan},
 };
@@ -962,6 +966,14 @@ pub fn render_scan_summary(report: &Report, lang: Lang) -> String {
             "Bulgular  : {ports} açık TCP portu, {probed} doğrulanmış servis (probed), {table} tablo tahmini, {dns} DNS, {http} HTTP yanıtı, {dirs} dizin adayı"
         )
         .ok();
+        if !report.findings.is_empty() {
+            writeln!(
+                out,
+                "CVE Adayı : {} aday (doğrulama gerekir; backport kontrolü yapın)",
+                report.findings.len()
+            )
+            .ok();
+        }
         writeln!(
             out,
             "Kanıtlar  : {} ham kanıt dosyası (SHA-256 doğrulamalı)",
@@ -990,6 +1002,14 @@ pub fn render_scan_summary(report: &Report, lang: Lang) -> String {
             "Findings  : {ports} open TCP port(s), {probed} probed service(s), {table} table guess(es), {dns} DNS, {http} HTTP response(s), {dirs} directory candidate(s)"
         )
         .ok();
+        if !report.findings.is_empty() {
+            writeln!(
+                out,
+                "CVE       : {} candidate(s) (verification required; check distro backports)",
+                report.findings.len()
+            )
+            .ok();
+        }
         writeln!(
             out,
             "Evidence  : {} raw evidence file(s) (SHA-256 verified)",
@@ -1175,8 +1195,18 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
                 name,
                 method,
                 tls,
+                product,
+                version,
                 ..
-            } => Some((*address, *port, name.as_str(), method, *tls)),
+            } => Some((
+                *address,
+                *port,
+                name.as_str(),
+                method,
+                *tls,
+                product.as_deref(),
+                version.as_deref(),
+            )),
             _ => None,
         })
         .collect();
@@ -1200,7 +1230,7 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
             )
             .ok();
         }
-        for (addr, port, name, method, tls) in services {
+        for (addr, port, name, method, tls, product, version) in services {
             let method_str = match (method, tr) {
                 (ServiceMethod::Probed, true) => "aktif prob (probed)",
                 (ServiceMethod::Table, true) => "port tablosu tahmini (table)",
@@ -1208,7 +1238,17 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
                 (ServiceMethod::Table, false) => "table guess",
             };
             let tls_note = if tls { " [TLS]" } else { "" };
-            writeln!(out, "  - {addr}:{port} -> {name}{tls_note} [{method_str}]").ok();
+            let detail = match (product, version) {
+                (Some(p), Some(v)) => format!(" ({p} {v})"),
+                (Some(p), None) => format!(" ({p})"),
+                (None, Some(v)) => format!(" ({v})"),
+                (None, None) => String::new(),
+            };
+            writeln!(
+                out,
+                "  - {addr}:{port} -> {name}{detail}{tls_note} [{method_str}]"
+            )
+            .ok();
         }
     }
 
@@ -1316,6 +1356,23 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
         .ok();
         for (url, status) in dir_records {
             writeln!(out, "  - [{status}] {url}").ok();
+        }
+    }
+
+    if !report.findings.is_empty() {
+        writeln!(out).ok();
+        writeln!(
+            out,
+            "{}",
+            style_warn(if tr {
+                "CVE Adayları (Nmap Sürüm/CPE — Doğrulama Gerekir):"
+            } else {
+                "CVE Candidates (Nmap Version/CPE — Verification Required):"
+            })
+        )
+        .ok();
+        for f in &report.findings {
+            writeln!(out, "{}", format_finding_line(f, lang)).ok();
         }
     }
 
@@ -1442,4 +1499,202 @@ fn truncate(s: &str, max_chars: usize) -> String {
     } else {
         prefix
     }
+}
+
+pub fn severity_label(severity: Severity, lang: Lang) -> &'static str {
+    match (severity, lang) {
+        (Severity::Critical, Lang::Tr) => "KRİTİK",
+        (Severity::High, Lang::Tr) => "YÜKSEK",
+        (Severity::Medium, Lang::Tr) => "ORTA",
+        (Severity::Low, Lang::Tr) => "DÜŞÜK",
+        (Severity::Info, Lang::Tr) => "BİLGİ",
+        (Severity::Critical, Lang::En) => "CRITICAL",
+        (Severity::High, Lang::En) => "HIGH",
+        (Severity::Medium, Lang::En) => "MEDIUM",
+        (Severity::Low, Lang::En) => "LOW",
+        (Severity::Info, Lang::En) => "INFO",
+    }
+}
+
+pub fn finding_status_label(status: FindingStatus, lang: Lang) -> &'static str {
+    match (status, lang) {
+        (FindingStatus::Potential, Lang::Tr) => "potansiyel",
+        (FindingStatus::NeedsVerification, Lang::Tr) => "doğrulama gerekir",
+        (FindingStatus::Confirmed, Lang::Tr) => "doğrulandı",
+        (FindingStatus::NotAffected, Lang::Tr) => "etkilenmiyor",
+        (FindingStatus::Unknown, Lang::Tr) => "belirsiz",
+        (FindingStatus::Potential, Lang::En) => "potential",
+        (FindingStatus::NeedsVerification, Lang::En) => "needs verification",
+        (FindingStatus::Confirmed, Lang::En) => "confirmed",
+        (FindingStatus::NotAffected, Lang::En) => "not affected",
+        (FindingStatus::Unknown, Lang::En) => "unknown",
+    }
+}
+
+pub fn format_finding_line(f: &Finding, lang: Lang) -> String {
+    let tr = lang.is_tr();
+    let sev = severity_label(f.severity, lang);
+    let sev_colored = match f.severity {
+        Severity::Critical | Severity::High => style_err(&format!("[{sev}]")),
+        Severity::Medium => style_warn(&format!("[{sev}]")),
+        _ => style_dim(&format!("[{sev}]")),
+    };
+    let kev = if f.kev { " [KEV]" } else { "" };
+    let cvss = f.cvss.map(|c| format!(" CVSS {c:.1}")).unwrap_or_default();
+    let summary = if tr { &f.summary_tr } else { &f.summary_en };
+    let backport = if f.backport_possible {
+        if tr {
+            "\n      ! Dağıtım backport yaması olabilir; yalnız sürüm numarasına güvenmeyin."
+        } else {
+            "\n      ! Distro backport patch may apply; do not rely on version string alone."
+        }
+    } else {
+        ""
+    };
+    let cpe = f
+        .matched_cpe
+        .as_deref()
+        .map(|c| format!(" | {c}"))
+        .unwrap_or_default();
+    format!(
+        "  - {sev_colored} {}{kev}{cvss} | {} ({}){cpe}\n      {} [{}]{backport}",
+        f.id,
+        f.target,
+        f.service,
+        summary,
+        finding_status_label(f.status, lang)
+    )
+}
+
+pub fn render_cve_status(status: &CatalogStatus, lang: Lang) -> String {
+    let mut out = String::new();
+    let tr = lang.is_tr();
+    if tr {
+        writeln!(out, "{}", style_title("MERGEN Çevrimdışı CVE Veritabanı")).ok();
+        writeln!(out, "{}", style_dim("=================================")).ok();
+        writeln!(
+            out,
+            "Gömülü katalog    : {} kayıt (güncelleme: {})",
+            status.bundled_entries, status.bundled_updated_at
+        )
+        .ok();
+        writeln!(
+            out,
+            "Yerel ek katalog  : {} kayıt ({})",
+            status.local_catalog_entries,
+            status.local_catalog_path.display()
+        )
+        .ok();
+        writeln!(
+            out,
+            "CISA KEV listesi  : {} kayıt ({})",
+            status.kev_entries,
+            status.kev_path.display()
+        )
+        .ok();
+        writeln!(
+            out,
+            "Etkin toplam      : {} kayıt",
+            status.effective_entries
+        )
+        .ok();
+        writeln!(out).ok();
+        writeln!(
+            out,
+            "Not: Taramalar sırasında internete çıkılmaz. Güncellemek için: mergen cve update"
+        )
+        .ok();
+    } else {
+        writeln!(out, "{}", style_title("MERGEN Offline CVE Database")).ok();
+        writeln!(out, "{}", style_dim("===========================")).ok();
+        writeln!(
+            out,
+            "Bundled catalog   : {} entries (updated: {})",
+            status.bundled_entries, status.bundled_updated_at
+        )
+        .ok();
+        writeln!(
+            out,
+            "Local overlay     : {} entries ({})",
+            status.local_catalog_entries,
+            status.local_catalog_path.display()
+        )
+        .ok();
+        writeln!(
+            out,
+            "CISA KEV feed     : {} entries ({})",
+            status.kev_entries,
+            status.kev_path.display()
+        )
+        .ok();
+        writeln!(
+            out,
+            "Effective total   : {} entries",
+            status.effective_entries
+        )
+        .ok();
+        writeln!(out).ok();
+        writeln!(
+            out,
+            "Note: Scans never query the network. To refresh KEV: mergen cve update"
+        )
+        .ok();
+    }
+    out
+}
+
+pub fn render_cve_lookup(query: &str, findings: &[Finding], lang: Lang) -> String {
+    let mut out = String::new();
+    let tr = lang.is_tr();
+    if findings.is_empty() {
+        writeln!(
+            out,
+            "{}",
+            if tr {
+                format!("'{query}' için çevrimdışı CVE kataloğunda eşleşme bulunamadı.")
+            } else {
+                format!("No matches found in the offline CVE catalog for '{query}'.")
+            }
+        )
+        .ok();
+        return out;
+    }
+    writeln!(
+        out,
+        "{}",
+        style_title(&if tr {
+            format!(
+                "CVE Adayları — {query} ({} eşleşme, doğrulama gerekir)",
+                findings.len()
+            )
+        } else {
+            format!(
+                "CVE Candidates — {query} ({} match(es), verification required)",
+                findings.len()
+            )
+        })
+    )
+    .ok();
+    for f in findings {
+        writeln!(out, "{}", format_finding_line(f, lang)).ok();
+    }
+    out
+}
+
+pub fn render_cve_import(summary: &ImportSummary, lang: Lang) -> String {
+    let mut out = String::new();
+    if lang.is_tr() {
+        writeln!(out, "{}", style_ok("CVE verisi içe aktarıldı")).ok();
+        writeln!(out, "  Tür    : {}", summary.kind).ok();
+        writeln!(out, "  Kayıt  : {}", summary.entries).ok();
+        writeln!(out, "  Konum  : {}", summary.destination.display()).ok();
+        writeln!(out, "  SHA256 : {}", summary.sha256).ok();
+    } else {
+        writeln!(out, "{}", style_ok("CVE data imported")).ok();
+        writeln!(out, "  Kind   : {}", summary.kind).ok();
+        writeln!(out, "  Count  : {}", summary.entries).ok();
+        writeln!(out, "  Path   : {}", summary.destination.display()).ok();
+        writeln!(out, "  SHA256 : {}", summary.sha256).ok();
+    }
+    out
 }

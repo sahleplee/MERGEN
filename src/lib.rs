@@ -1,5 +1,7 @@
 pub mod adapters;
 #[cfg(unix)]
+pub mod cve;
+#[cfg(unix)]
 pub mod display;
 #[cfg(unix)]
 pub mod doctor;

@@ -1,5 +1,6 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use mergen::{
+    cve,
     display::{self, Lang},
     doctor,
     model::Profile,
@@ -40,13 +41,18 @@ struct Cli {
     #[arg(long, global = true, value_enum)]
     lang: Option<Lang>,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
     /// Etkileşimli tam ekran terminal arayüzünü (TUI) başlatır.
     Tui,
+    /// Çevrimdışı CVE aday veritabanını yönetir ve sorgular.
+    Cve {
+        #[command(subcommand)]
+        command: CveCommand,
+    },
     /// Sistem, araç sürümleri, Bubblewrap izolasyonu ve veri dizini izinlerini salt okunur denetler.
     Doctor,
     /// Uyumlu Kali APT bağımlılıklarını planlar ve onayınızla kurar.
@@ -110,6 +116,33 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum CveCommand {
+    /// Gömülü/yerel CVE ve CISA KEV veritabanı durumunu gösterir.
+    Status,
+    /// Çevrimdışı CVE kataloğunda ürün adı veya CPE sorgular.
+    Lookup {
+        /// Ürün adı (ör: openssh, apache) veya CPE 2.2/2.3 dizesi.
+        query: String,
+        /// İsteğe bağlı sürüm (ör: 8.2p1, 2.4.49).
+        version: Option<String>,
+    },
+    /// Yerel MERGEN CVE kataloğu veya CISA KEV JSON dosyasını içe aktarır.
+    Import {
+        /// İçe aktarılacak JSON dosyası yolu.
+        file: PathBuf,
+    },
+    /// Resmi CISA KEV listesini açık onayla indirip yerel veri dizinine kaydeder.
+    Update {
+        /// İndirme yapmadan kaynak URL ve hedef yolu gösterir.
+        #[arg(long)]
+        dry_run: bool,
+        /// Etkileşimsiz onay verir.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum ScansCommand {
     /// Kayıtlı taramaları listeler.
     List,
@@ -160,10 +193,135 @@ fn run(
     });
     lang.set_active();
     let tr = lang.is_tr();
+    let Some(command) = command else {
+        if io::stdin().is_terminal() && io::stdout().is_terminal() {
+            let data_directory = history_directory(data_dir, lang)?;
+            return tui::run(data_directory, lang);
+        }
+        let mut cmd = Cli::command();
+        let _ = cmd.print_help();
+        eprintln!();
+        return Err((
+            2,
+            if tr {
+                "etkileşimsiz ortamda bir alt komut belirtin (ör: mergen --help)".into()
+            } else {
+                "specify a subcommand in non-interactive mode (e.g. mergen --help)".into()
+            },
+        ));
+    };
     match command {
         Command::Tui => {
             let data_directory = history_directory(data_dir, lang)?;
             tui::run(data_directory, lang)
+        }
+        Command::Cve { command } => {
+            let data_directory = history_directory(data_dir, lang)?;
+            match command {
+                CveCommand::Status => {
+                    let st = cve::status(&data_directory);
+                    if json {
+                        let mut stdout = io::stdout().lock();
+                        serde_json::to_writer_pretty(&mut stdout, &st).map_err(runtime)?;
+                        writeln!(stdout).map_err(runtime)
+                    } else {
+                        print!("{}", display::render_cve_status(&st, lang));
+                        Ok(())
+                    }
+                }
+                CveCommand::Lookup { query, version } => {
+                    let findings = cve::lookup(&query, version.as_deref(), Some(&data_directory));
+                    if json {
+                        let mut stdout = io::stdout().lock();
+                        serde_json::to_writer_pretty(&mut stdout, &findings).map_err(runtime)?;
+                        writeln!(stdout).map_err(runtime)
+                    } else {
+                        print!("{}", display::render_cve_lookup(&query, &findings, lang));
+                        Ok(())
+                    }
+                }
+                CveCommand::Import { file } => {
+                    let summary = cve::import_file(&file, &data_directory).map_err(|e| (2, e))?;
+                    if json {
+                        let mut stdout = io::stdout().lock();
+                        serde_json::to_writer_pretty(&mut stdout, &summary).map_err(runtime)?;
+                        writeln!(stdout).map_err(runtime)
+                    } else {
+                        print!("{}", display::render_cve_import(&summary, lang));
+                        Ok(())
+                    }
+                }
+                CveCommand::Update { dry_run, yes } => {
+                    if dry_run {
+                        if json {
+                            println!(
+                                "{}",
+                                json!({
+                                    "url": cve::CISA_KEV_URL,
+                                    "destination": data_directory.join("cve-kev.json"),
+                                })
+                            );
+                        } else if tr {
+                            println!("Kaynak : {}", cve::CISA_KEV_URL);
+                            println!("Hedef  : {}", data_directory.join("cve-kev.json").display());
+                            println!("Not    : --dry-run nedeniyle indirme yapılmadı.");
+                        } else {
+                            println!("Source : {}", cve::CISA_KEV_URL);
+                            println!("Target : {}", data_directory.join("cve-kev.json").display());
+                            println!("Note   : No download performed due to --dry-run.");
+                        }
+                        return Ok(());
+                    }
+                    if !yes {
+                        if !io::stdin().is_terminal() {
+                            return Err((
+                                2,
+                                if tr {
+                                    "etkileşimsiz CVE güncellemesi için --yes gerekir".into()
+                                } else {
+                                    "non-interactive CVE update requires --yes".into()
+                                },
+                            ));
+                        }
+                        print!(
+                            "{}",
+                            if tr {
+                                format!(
+                                    "CISA KEV listesi {} adresinden indirilsin mi? [e/H] ",
+                                    cve::CISA_KEV_URL
+                                )
+                            } else {
+                                format!("Download CISA KEV feed from {}? [y/N] ", cve::CISA_KEV_URL)
+                            }
+                        );
+                        io::stdout().flush().map_err(runtime)?;
+                        let mut answer = String::new();
+                        io::stdin().read_line(&mut answer).map_err(runtime)?;
+                        if !matches!(
+                            answer.trim(),
+                            "e" | "E" | "evet" | "EVET" | "y" | "Y" | "yes" | "YES"
+                        ) {
+                            return Err((
+                                130,
+                                if tr {
+                                    "CVE güncellemesi iptal edildi".into()
+                                } else {
+                                    "CVE update declined".into()
+                                },
+                            ));
+                        }
+                    }
+                    let summary = cve::update_kev(&data_directory).map_err(|e| (1, e))?;
+                    if json {
+                        let mut stdout = io::stdout().lock();
+                        serde_json::to_writer_pretty(&mut stdout, &summary).map_err(runtime)?;
+                        writeln!(stdout).map_err(runtime)
+                    } else {
+                        print!("{}", display::render_cve_import(&summary, lang));
+                        Ok(())
+                    }
+                }
+            }
         }
         Command::Scan {
             target,

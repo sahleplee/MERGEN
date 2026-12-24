@@ -43,6 +43,7 @@ fn history_recovers_and_exports_stored_report() {
             tasks: vec![],
             observations: vec![],
             evidence: vec![],
+            findings: vec![],
         })
         .unwrap();
 

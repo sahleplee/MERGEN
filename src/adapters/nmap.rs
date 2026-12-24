@@ -41,6 +41,10 @@ struct ServiceRecord {
     name: String,
     method: Method,
     tls: bool,
+    product: Option<String>,
+    version: Option<String>,
+    extrainfo: Option<String>,
+    cpes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +79,7 @@ struct Parser<'a> {
     finished_count: u8,
     finished_success: bool,
     current_port: Option<PortRecord>,
+    current_cpe: Option<String>,
     ports: BTreeMap<u16, (String, Option<ServiceRecord>)>,
 }
 
@@ -97,6 +102,7 @@ impl<'a> Parser<'a> {
             finished_count: 0,
             finished_success: false,
             current_port: None,
+            current_cpe: None,
             ports: BTreeMap::new(),
         }
     }
@@ -284,14 +290,31 @@ impl<'a> Parser<'a> {
             if let (Some(name), Some(method)) = (attributes.get("name"), method)
                 && !name.is_empty()
             {
+                let non_empty = |key: &str| {
+                    attributes
+                        .get(key)
+                        .map(|v| v.trim())
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_owned)
+                };
                 port.service = Some(ServiceRecord {
                     name: name.clone(),
                     method,
                     tls: attributes
                         .get("tunnel")
                         .is_some_and(|tunnel| tunnel == "ssl"),
+                    product: non_empty("product"),
+                    version: non_empty("version"),
+                    extrainfo: non_empty("extrainfo"),
+                    cpes: Vec::new(),
                 });
             }
+        } else if path_is(
+            &self.stack,
+            &[b"nmaprun", b"host", b"ports", b"port", b"service"],
+        ) && name == b"cpe"
+        {
+            self.current_cpe = Some(String::new());
         }
 
         self.stack.push(name.to_vec());
@@ -307,7 +330,22 @@ impl<'a> Parser<'a> {
             return Err(ParseError::new("mismatched closing tag"));
         }
 
-        if path_is(&self.stack, &[b"nmaprun", b"host", b"ports", b"port"]) {
+        if path_is(
+            &self.stack,
+            &[b"nmaprun", b"host", b"ports", b"port", b"service", b"cpe"],
+        ) {
+            if let Some(raw) = self.current_cpe.take() {
+                let cpe = raw.trim();
+                if !cpe.is_empty()
+                    && cpe.starts_with("cpe:")
+                    && let Some(port) = self.current_port.as_mut()
+                    && let Some(service) = port.service.as_mut()
+                    && !service.cpes.iter().any(|existing| existing == cpe)
+                {
+                    service.cpes.push(cpe.to_owned());
+                }
+            }
+        } else if path_is(&self.stack, &[b"nmaprun", b"host", b"ports", b"port"]) {
             let Some(port) = self.current_port.take() else {
                 self.stack.pop();
                 return Ok(());
@@ -386,6 +424,10 @@ impl<'a> Parser<'a> {
                         Method::Probed => ServiceMethod::Probed,
                     },
                     tls: service.tls,
+                    product: service.product,
+                    version: service.version,
+                    extrainfo: service.extrainfo,
+                    cpes: service.cpes,
                     evidence_id: evidence_id.to_owned(),
                 });
             }
@@ -465,6 +507,17 @@ pub fn parse_nmap_xml(
             Ok(Event::Eof) => break,
             // DTDs are reported as events but never resolved or fetched by this reader.
             // Script output and unknown extension content is intentionally ignored.
+            Ok(Event::Text(text)) if parser.current_cpe.is_some() => {
+                if let Some(cpe) = parser.current_cpe.as_mut() {
+                    let s: &str = text.as_ref();
+                    for ch in s.chars() {
+                        if cpe.len() + ch.len_utf8() > 256 {
+                            break;
+                        }
+                        cpe.push(ch);
+                    }
+                }
+            }
             Ok(Event::DocType(_) | Event::Text(_) | Event::CData(_))
             | Ok(Event::Decl(_) | Event::PI(_) | Event::Comment(_)) => {}
             Err(error) => return Err(ParseError::new(format!("invalid Nmap XML: {error}"))),

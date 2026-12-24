@@ -193,6 +193,7 @@ ca-certificates:
             tasks: vec![],
             observations: vec![],
             evidence: vec![],
+            findings: vec![],
         })
         .unwrap();
     drop(store);
