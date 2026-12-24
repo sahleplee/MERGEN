@@ -7,7 +7,9 @@ Bu belge `PLAN.md` Bölüm 5 uyarınca MERGEN `v0.1.0-pilot` için kullanılan b
 MERGEN tek Rust binary'si olarak aşağıdaki doğrudan crate'lerle derlenir (tam sürüm ve geçişli bağımlılıklar `Cargo.lock` içinde sabittir):
 
 - `clap` (MIT / Apache-2.0)
+- `crossterm` (MIT)
 - `quick-xml` (MIT)
+- `ratatui` (MIT)
 - `rusqlite` (`bundled` SQLite — MIT; gömülü SQLite kamu malıdır)
 - `serde`, `serde_json` (MIT / Apache-2.0)
 - `toml` (MIT / Apache-2.0)

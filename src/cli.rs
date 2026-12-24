@@ -8,6 +8,7 @@ use mergen::{
     scope::Scope,
     setup::{self, SetupOptions},
     store::Store,
+    tui,
 };
 use serde_json::json;
 use std::{
@@ -26,7 +27,7 @@ type CliError = (u8, String);
 #[derive(Parser)]
 #[command(
     version,
-    about = "MERGEN — Yetkili güvenlik değerlendirmeleri için yerel laboratuvar pilotu"
+    about = "MERGEN — Yetkili güvenlik değerlendirmeleri için yerel laboratuvar pilotu (tam ekran için: mergen tui)"
 )]
 struct Cli {
     /// Yerel tarama geçmişi dizinini geçersiz kılar.
@@ -44,6 +45,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Etkileşimli tam ekran terminal arayüzünü (TUI) başlatır.
+    Tui,
     /// Sistem, araç sürümleri, Bubblewrap izolasyonu ve veri dizini izinlerini salt okunur denetler.
     Doctor,
     /// Uyumlu Kali APT bağımlılıklarını planlar ve onayınızla kurar.
@@ -158,6 +161,10 @@ fn run(
     lang.set_active();
     let tr = lang.is_tr();
     match command {
+        Command::Tui => {
+            let data_directory = history_directory(data_dir, lang)?;
+            tui::run(data_directory, lang)
+        }
         Command::Scan {
             target,
             scope,

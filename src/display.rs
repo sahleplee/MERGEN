@@ -6,7 +6,9 @@ use crate::{
 };
 use clap::ValueEnum;
 use std::{
+    env,
     fmt::Write as _,
+    io::{self, IsTerminal},
     path::Path,
     sync::atomic::{AtomicU8, Ordering},
 };
@@ -51,13 +53,50 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn badge(ok: bool, lang: Lang) -> &'static str {
-    match (ok, lang) {
+pub fn use_color() -> bool {
+    io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none()
+}
+
+fn wrap_ansi(text: &str, code: &str) -> String {
+    if use_color() {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_owned()
+    }
+}
+
+pub fn style_title(text: &str) -> String {
+    wrap_ansi(text, "1;36")
+}
+
+pub fn style_ok(text: &str) -> String {
+    wrap_ansi(text, "1;32")
+}
+
+pub fn style_warn(text: &str) -> String {
+    wrap_ansi(text, "1;33")
+}
+
+pub fn style_err(text: &str) -> String {
+    wrap_ansi(text, "1;31")
+}
+
+pub fn style_dim(text: &str) -> String {
+    wrap_ansi(text, "2")
+}
+
+pub fn style_accent(text: &str) -> String {
+    wrap_ansi(text, "1")
+}
+
+fn badge(ok: bool, lang: Lang) -> String {
+    let raw = match (ok, lang) {
         (true, Lang::Tr) => "[TAMAM]",
         (false, Lang::Tr) => "[HATA]",
         (true, Lang::En) => "[OK]",
         (false, Lang::En) => "[FAIL]",
-    }
+    };
+    if ok { style_ok(raw) } else { style_err(raw) }
 }
 
 pub fn scan_status_label(status: &ScanStatus, lang: Lang) -> &'static str {
@@ -139,11 +178,16 @@ pub fn render_doctor(report: &DoctorReport, lang: Lang) -> String {
     let mut out = String::new();
     let tr = lang.is_tr();
     if tr {
-        writeln!(out, "MERGEN Sistem ve Önkoşul Kontrolü").ok();
-        writeln!(out, "=================================").ok();
+        writeln!(out, "{}", style_title("MERGEN Sistem ve Önkoşul Kontrolü")).ok();
+        writeln!(out, "{}", style_dim("=================================")).ok();
     } else {
-        writeln!(out, "MERGEN System and Prerequisite Check").ok();
-        writeln!(out, "====================================").ok();
+        writeln!(
+            out,
+            "{}",
+            style_title("MERGEN System and Prerequisite Check")
+        )
+        .ok();
+        writeln!(out, "{}", style_dim("====================================")).ok();
     }
     let distro = report.platform.distro.as_deref().unwrap_or("-");
     writeln!(
@@ -285,22 +329,22 @@ pub fn render_doctor(report: &DoctorReport, lang: Lang) -> String {
         writeln!(
             out,
             "{}",
-            if tr {
+            style_ok(if tr {
                 "Sonuç: HAZIR — MERGEN tarama çalıştırmaya hazır."
             } else {
                 "Result: READY — MERGEN is ready to run scans."
-            }
+            })
         )
         .ok();
     } else {
         writeln!(
             out,
             "{}",
-            if tr {
+            style_err(if tr {
                 "Sonuç: EKSİK ÖNKOŞUL — Eksik paketleri incelemek için: mergen setup --dry-run"
             } else {
                 "Result: MISSING PREREQUISITES — Review missing packages with: mergen setup --dry-run"
-            }
+            })
         )
         .ok();
     }
@@ -321,8 +365,8 @@ pub fn render_setup_plan(plan: &SetupPlan, lang: Lang) -> String {
     let mut out = String::new();
     let tr = lang.is_tr();
     if tr {
-        writeln!(out, "MERGEN Kurulum Planı").ok();
-        writeln!(out, "====================").ok();
+        writeln!(out, "{}", style_title("MERGEN Kurulum Planı")).ok();
+        writeln!(out, "{}", style_dim("====================")).ok();
         writeln!(
             out,
             "{:<18} {:<10} {:<20} {:<20} Kaynak",
@@ -330,8 +374,8 @@ pub fn render_setup_plan(plan: &SetupPlan, lang: Lang) -> String {
         )
         .ok();
     } else {
-        writeln!(out, "MERGEN Setup Plan").ok();
-        writeln!(out, "=================").ok();
+        writeln!(out, "{}", style_title("MERGEN Setup Plan")).ok();
+        writeln!(out, "{}", style_dim("=================")).ok();
         writeln!(
             out,
             "{:<18} {:<10} {:<20} {:<20} Source",
@@ -572,16 +616,21 @@ pub fn render_dry_run(
     let mut out = String::new();
     let tr = lang.is_tr();
     if tr {
-        writeln!(out, "MERGEN Tarama Önizlemesi (--dry-run)").ok();
-        writeln!(out, "====================================").ok();
+        writeln!(
+            out,
+            "{}",
+            style_title("MERGEN Tarama Önizlemesi (--dry-run)")
+        )
+        .ok();
+        writeln!(out, "{}", style_dim("====================================")).ok();
         writeln!(
             out,
             "Bu modda hiçbir araç çalıştırılmaz, DNS veya ağ bağlantısı yapılmaz."
         )
         .ok();
     } else {
-        writeln!(out, "MERGEN Scan Preview (--dry-run)").ok();
-        writeln!(out, "===============================").ok();
+        writeln!(out, "{}", style_title("MERGEN Scan Preview (--dry-run)")).ok();
+        writeln!(out, "{}", style_dim("===============================")).ok();
         writeln!(
             out,
             "No tools are launched and no DNS or network connections are made in this mode."
@@ -798,8 +847,8 @@ pub fn render_scan_confirmation(
     let mut out = String::new();
     let tr = lang.is_tr();
     if tr {
-        writeln!(out, "MERGEN Tarama Onay Özeti").ok();
-        writeln!(out, "========================").ok();
+        writeln!(out, "{}", style_title("MERGEN Tarama Onay Özeti")).ok();
+        writeln!(out, "{}", style_dim("========================")).ok();
         writeln!(out, "  IPv4 hedefleri   : {}", format_ip_list(scope, lang)).ok();
         writeln!(out, "  Web hedefleri    : {}", format_web_list(scope)).ok();
         if !scope.excluded.is_empty() {
@@ -899,8 +948,8 @@ pub fn render_scan_summary(report: &Report, lang: Lang) -> String {
     }
     writeln!(out).ok();
     if tr {
-        writeln!(out, "Tarama Özeti").ok();
-        writeln!(out, "------------").ok();
+        writeln!(out, "{}", style_title("Tarama Özeti")).ok();
+        writeln!(out, "{}", style_dim("------------")).ok();
         writeln!(out, "Tarama ID : {}", report.scan.id).ok();
         writeln!(
             out,
@@ -1037,8 +1086,8 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
     let mut out = String::new();
     let tr = lang.is_tr();
     if tr {
-        writeln!(out, "MERGEN Tarama Raporu").ok();
-        writeln!(out, "====================").ok();
+        writeln!(out, "{}", style_title("MERGEN Tarama Raporu")).ok();
+        writeln!(out, "{}", style_dim("====================")).ok();
         writeln!(out, "Tarama ID  : {}", report.scan.id).ok();
         writeln!(
             out,

@@ -18,14 +18,80 @@ use std::{
     net::Ipv4Addr,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tempfile::Builder;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::{mpsc, watch};
 
 const OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
 pub(crate) type ScanError = (u8, String);
 
+#[derive(Clone, Debug)]
+pub enum ScanEvent {
+    TaskStarted {
+        label: String,
+        module: String,
+        target: String,
+    },
+    TaskFinished {
+        label: String,
+        elapsed_secs: f64,
+        observations: usize,
+        code: u8,
+    },
+    TaskSkipped {
+        label: String,
+        reason: String,
+    },
+    Finished {
+        scan_id: String,
+        status_label: String,
+        observations: usize,
+        evidence: usize,
+        code: u8,
+    },
+}
+
+static EVENT_SINK: OnceLock<Mutex<Option<mpsc::UnboundedSender<ScanEvent>>>> = OnceLock::new();
+
+fn sink_cell() -> &'static Mutex<Option<mpsc::UnboundedSender<ScanEvent>>> {
+    EVENT_SINK.get_or_init(|| Mutex::new(None))
+}
+
+fn emit_event(event: ScanEvent) -> bool {
+    let Ok(guard) = sink_cell().lock() else {
+        return false;
+    };
+    if let Some(sender) = guard.as_ref() {
+        let _ = sender.send(event);
+        true
+    } else {
+        false
+    }
+}
+
+struct SinkGuard;
+
+impl SinkGuard {
+    fn install(sender: mpsc::UnboundedSender<ScanEvent>) -> Self {
+        if let Ok(mut guard) = sink_cell().lock() {
+            *guard = Some(sender);
+        }
+        Self
+    }
+}
+
+impl Drop for SinkGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = sink_cell().lock() {
+            *guard = None;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct ScanOptions {
     pub scope: Scope,
     pub profile: Profile,
@@ -72,10 +138,36 @@ pub fn discovery_ports(profile: Profile, ports: &BTreeSet<u16>) -> BTreeSet<u16>
 }
 
 pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(|error| (1, error.to_string()))?;
+    let signal = tokio::spawn(async move {
+        if sigint.recv().await.is_some() {
+            let _ = cancel_tx.send(true);
+        }
+    });
+    let result = execute_inner(options, cancel_rx).await;
+    signal.abort();
+    result
+}
+
+pub async fn execute_with_events(
+    options: ScanOptions,
+    cancel: watch::Receiver<bool>,
+    events: mpsc::UnboundedSender<ScanEvent>,
+) -> Result<u8, ScanError> {
+    let _guard = SinkGuard::install(events);
+    execute_inner(options, cancel).await
+}
+
+async fn execute_inner(
+    options: ScanOptions,
+    cancel_rx: watch::Receiver<bool>,
+) -> Result<u8, ScanError> {
     validate(&options).map_err(|message| (2, message))?;
     let settings = crate::web_scan::Settings::load(&options)?;
     if options.scope.network.is_empty() {
-        return execute_url(options, settings).await;
+        return execute_url(options, settings, cancel_rx).await;
     }
     let rustscan_program = find_program("rustscan").ok_or_else(|| {
         (
@@ -88,15 +180,7 @@ pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
     let nmap_program =
         find_program("nmap").ok_or_else(|| (2, "nmap was not found on PATH".into()))?;
     let mut store = open_store(&options.data_directory).map_err(|error| (1, error))?;
-    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-        .map_err(|error| (1, error.to_string()))?;
-    let signal = tokio::spawn(async move {
-        if sigint.recv().await.is_some() {
-            let _ = cancel_tx.send(true);
-        }
-    });
-    let result = execute_confirmed(
+    execute_confirmed(
         options,
         &mut store,
         rustscan_program,
@@ -104,9 +188,7 @@ pub async fn execute(options: ScanOptions) -> Result<u8, ScanError> {
         cancel_rx,
         settings,
     )
-    .await;
-    signal.abort();
-    result
+    .await
 }
 
 async fn execute_confirmed(
@@ -331,6 +413,7 @@ async fn execute_confirmed(
 async fn execute_url(
     options: ScanOptions,
     settings: crate::web_scan::Settings,
+    cancel_rx: watch::Receiver<bool>,
 ) -> Result<u8, ScanError> {
     let curl = find_program("curl")
         .and_then(|path| fs::canonicalize(path).ok())
@@ -339,17 +422,7 @@ async fn execute_url(
         return Err((2, "the system TLS CA bundle is missing".into()));
     }
     let mut store = open_store(&options.data_directory).map_err(|error| (1, error))?;
-    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-        .map_err(|error| (1, error.to_string()))?;
-    let signal = tokio::spawn(async move {
-        if sigint.recv().await.is_some() {
-            let _ = cancel_tx.send(true);
-        }
-    });
-    let result = execute_url_confirmed(options, &mut store, &curl, cancel_rx, settings).await;
-    signal.abort();
-    result
+    execute_url_confirmed(options, &mut store, &curl, cancel_rx, settings).await
 }
 
 async fn execute_url_confirmed(
@@ -413,10 +486,17 @@ pub(crate) fn finalize_report(
     };
     report.scan.finished_at = Some(finished);
     store.save(report).map_err(|error| (1, format!("could not persist final scan status: {error}; retained artifacts may be incomplete; do not treat this scan as completed")))?;
-    print!(
-        "{}",
-        crate::display::render_scan_summary(report, crate::display::Lang::active())
-    );
+    let lang = crate::display::Lang::active();
+    let emitted = emit_event(ScanEvent::Finished {
+        scan_id: report.scan.id.clone(),
+        status_label: crate::display::scan_status_label(&report.scan.status, lang).to_owned(),
+        observations: report.observations.len(),
+        evidence: report.evidence.len(),
+        code,
+    });
+    if !emitted {
+        print!("{}", crate::display::render_scan_summary(report, lang));
+    }
     match failure {
         Some(detail) => Err((code, detail)),
         None => Ok(code),
@@ -509,10 +589,17 @@ pub(crate) async fn run_stage(
             .retain(|evidence| evidence.task_id != task_id);
         return skip_stage(report, store, index, label);
     };
-    if crate::display::Lang::active().is_tr() {
-        println!("[ÇALIŞIYOR] {label}");
-    } else {
-        println!("[RUNNING]   {label}");
+    let emitted_start = emit_event(ScanEvent::TaskStarted {
+        label: label.to_owned(),
+        module: module.to_owned(),
+        target: target.clone(),
+    });
+    if !emitted_start {
+        if crate::display::Lang::active().is_tr() {
+            println!("{} {label}", crate::display::style_warn("[ÇALIŞIYOR]"));
+        } else {
+            println!("{}   {label}", crate::display::style_warn("[RUNNING]"));
+        }
     }
     let started = std::time::Instant::now();
     let result = runner::run(
@@ -598,18 +685,44 @@ pub(crate) async fn run_stage(
             (1, format!("runner failed: {error}"))
         }
     };
-    if crate::display::Lang::active().is_tr() {
-        println!(
-            "[TAMAM]     {label} ({:.1} sn, toplam {} gözlem)",
-            started.elapsed().as_secs_f64(),
-            report.observations.len()
-        );
-    } else {
-        println!(
-            "[DONE]      {label} ({:.1}s, {} observations)",
-            started.elapsed().as_secs_f64(),
-            report.observations.len()
-        );
+    let elapsed = started.elapsed().as_secs_f64();
+    let emitted_end = emit_event(ScanEvent::TaskFinished {
+        label: label.to_owned(),
+        elapsed_secs: elapsed,
+        observations: report.observations.len(),
+        code,
+    });
+    if !emitted_end {
+        let tag = if code == 0 {
+            crate::display::style_ok(if crate::display::Lang::active().is_tr() {
+                "[TAMAM]"
+            } else {
+                "[DONE]"
+            })
+        } else if code == 130 {
+            crate::display::style_warn(if crate::display::Lang::active().is_tr() {
+                "[İPTAL]"
+            } else {
+                "[CANCEL]"
+            })
+        } else {
+            crate::display::style_err(if crate::display::Lang::active().is_tr() {
+                "[HATA]"
+            } else {
+                "[FAIL]"
+            })
+        };
+        if crate::display::Lang::active().is_tr() {
+            println!(
+                "{tag}     {label} ({elapsed:.1} sn, toplam {} gözlem)",
+                report.observations.len()
+            );
+        } else {
+            println!(
+                "{tag}      {label} ({elapsed:.1}s, {} observations)",
+                report.observations.len()
+            );
+        }
     }
     report.tasks[index].detail = Some(detail);
     Ok(StageResult { index, bytes, code })
@@ -627,10 +740,21 @@ fn skip_stage(
     task.finished_at = Some(timestamp()?);
     task.detail = Some("per-target time budget exhausted before this batch started".into());
     store.save(report).map_err(storage_error)?;
-    if crate::display::Lang::active().is_tr() {
-        println!("[ATLANDI]   {label} (hedef süre bütçesi doldu)");
+    let reason = if crate::display::Lang::active().is_tr() {
+        "hedef süre bütçesi doldu"
     } else {
-        println!("[SKIPPED]   {label} (per-target time budget exhausted)");
+        "per-target time budget exhausted"
+    };
+    if !emit_event(ScanEvent::TaskSkipped {
+        label: label.to_owned(),
+        reason: reason.to_owned(),
+    }) {
+        let tag = crate::display::style_dim(if crate::display::Lang::active().is_tr() {
+            "[ATLANDI]"
+        } else {
+            "[SKIPPED]"
+        });
+        println!("{tag}   {label} ({reason})");
     }
     Ok(StageResult {
         index,

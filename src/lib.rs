@@ -14,6 +14,8 @@ pub mod setup;
 pub mod soft404;
 #[cfg(unix)]
 pub mod store;
+#[cfg(unix)]
+pub mod tui;
 pub mod web;
 #[cfg(unix)]
 mod web_scan;

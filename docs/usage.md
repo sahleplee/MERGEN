@@ -13,6 +13,19 @@ sha256sum -c SHA256SUMS
 
 Binary `./bin/mergen` konumundadır. İsterseniz `$HOME/.local/bin` veya `PATH` üzerindeki bir dizine kopyalayabilirsiniz.
 
+## 1.5. Etkileşimli Terminal Arayüzü (TUI)
+
+MERGEN tam ekran, klavye odaklı bir terminal arayüzü (`ratatui`) sunar (etkileşimli bir TTY gerekir):
+
+```sh
+./bin/mergen tui
+./bin/mergen --lang en tui
+```
+
+Sekmeler: `1: Sistem` (`doctor` envanteri), `2: Yeni Tarama` (canlı kapsam doğrulamalı form + onay penceresi), `3: Canlı Akış` (görev durumu, süre ve iptal `[c]`), `4: Geçmiş` (kayıtlı taramalar, alt sekmeler ve `[e]` ile JSON dışa aktarma). `l` tuşu anlık TR/EN dil değiştirir, `?` kısayol yardımını açar, `q` çıkar.
+
+Standart CLI çıktıları yalnızca etkileşimli terminalde (TTY) ve `NO_COLOR` tanımlı değilken ANSI renklendirmesi kullanır.
+
 ## 2. Önkoşul kontrolü ve kurulum
 
 Önce sistemi değiştirmeyen önkoşul denetimini çalıştırın:

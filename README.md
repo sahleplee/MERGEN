@@ -97,6 +97,16 @@ sh scripts/package-pilot.sh
 - Örnek Schema 1 rapor: [docs/example-report.json](docs/example-report.json)
 - 3 tekrarlı pilot kabul kaydı: [docs/p5.md](docs/p5.md)
 
+## Etkileşimli TUI ve CLI
+
+Etkileşimli tam ekran arayüz için (TTY gerektirir):
+
+```sh
+mergen tui
+```
+
+4 sekme sunar (`1: Sistem`, `2: Yeni Tarama`, `3: Canlı Akış`, `4: Geçmiş`); `l` tuşuyla TR/EN değiştirilir, `?` yardım açar, `q` çıkar. Standart CLI çıktıları TTY üzerinde renklidir (`NO_COLOR=1` ile kapatılabilir).
+
 ## Geçmiş, raporlar ve dil desteği
 
 Terminal çıktıları varsayılan olarak okunabilir **Türkçe**dir. İngilizce için `--lang en` (veya `MERGEN_LANG=en`), makinece okunabilir JSON için global `--json` bayrağı kullanılır.
