@@ -484,6 +484,9 @@ fn unavailable_bubblewrap_version_or_namespace_keeps_http_and_skips_directory_re
         let lab = Lab::new();
         let bin = lab.root.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
+        let ferox = bin.join("feroxbuster");
+        fs::write(&ferox, "#!/bin/sh\nprintf 'feroxbuster 2.13.1\\n'\n").unwrap();
+        fs::set_permissions(&ferox, fs::Permissions::from_mode(0o700)).unwrap();
         let bwrap = bin.join("bwrap");
         fs::write(
             &bwrap,
