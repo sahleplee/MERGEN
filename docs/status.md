@@ -2,7 +2,7 @@
 
 P1 ve P2 WSL geliştirme kabulü geçti. P2, gerçek RustScan → Nmap akışında standart dışı HTTP/SSH portlarını tanımladı ve timeout'ta keşif kanıtını korudu. Tam Kali VM pilot kabulü P5'tedir. Geliştirme WSL'de, kullanıcı onayıyla yürütülüyor.
 
-P3 artık HTTP doğrulamayı standard profilde izole Feroxbuster, soft-404 sınıflandırma ve en çok iki alt seviye dizin keşfine bağlar. Son kodda 115 test, ayrıca iki gerçek namespace/mount testi, biçim kontrolü, uyarısız Clippy ve build geçti. Dört varsayılan ignored girişin ikisi parent testlerin çalıştırdığı subprocess helper, ikisi ayrıca geçen gerçek izolasyon testidir. Gerçek URL ve RustScan → Nmap → HTTP → Ferox standard loopback taramaları exit 0 ile tamamlandı; geçmiş ve kanıt hash'leri eşleşti. Önceki tek-URL ara teslimatı tarihsel aşamadır. Güncel davranış ve doğrulama kaydı [P3 notlarında](p3.md) tutulur.
+P3 HTTP doğrulamayı standard profilde izole Feroxbuster, soft-404 sınıflandırma ve en çok iki alt seviye dizin keşfine bağlar. P4 ise salt okunur `mergen doctor` ve manifest tabanlı, tek onaylı, idempotent `mergen setup` komutlarını ekler. Son kodda 130 test, biçim kontrolü ve uyarısız Clippy geçti. Gerçek WSL denemelerinde `doctor`, `setup --dry-run` ve `setup --yes` (değişiklik gerekmezken no-op) çıkış 0 verdi ve olmayan veri dizinini oluşturmadı. Ayrıntılar [P4 notlarında](p4.md) ve [P3 notlarında](p3.md) tutulur.
 
 | Aşama | Durum | Kapsam |
 |---|---|---|
@@ -10,7 +10,7 @@ P3 artık HTTP doğrulamayı standard profilde izole Feroxbuster, soft-404 sın�
 | P1 — Açık portlarda Nmap servis tespiti | WSL geliştirme kabulü geçti | Tek IPv4 hedefi, açık port listesi, Nmap → parser → private evidence/SQLite geçmiş/schema 1 JSON. |
 | P2 — Port keşfi ve profiller | WSL geliştirme kabulü geçti | Gerçek RustScan → Nmap loopback, profil portları, bağımlılıklar, tekrar önleme, çoklu IPv4 hata testleri ve ortak Nmap hedef süresi. Tarihsel P2 teslimatı web aşaması içermez. |
 | P3 — Web keşfi | WSL geliştirme kabulü geçti | Probed HTTP(S)/açık web hedefleri, DNS pin, TLS, izole Ferox, soft-404, kontrollü iki seviye keşif ve ortak origin bütçesi. |
-| P4 — Kurulum | Bekliyor | `doctor` ve onaylı `setup`. |
+| P4 — Kurulum | WSL geliştirme kabulü geçti | Salt okunur `doctor` (araç/hash/Bubblewrap smoke/wordlist/CA/izin), manifest tabanlı idempotent `setup [--dry-run] [--yes]`. |
 | P5 — Pilot | Bekliyor | Kali VM'de art arda üç tekrar, performans ölçümü, kurulum ve lisans kabulü, paket; Windows desteği kabul edilmedi. |
 
 ## Doğrulanan P1 sonucu
@@ -23,7 +23,7 @@ Bir saniyelik timeout denemesi `partial` tarama, `failed` görev, sıfır gözle
 
 ## Sınırlar
 
-P2'nin tarihsel kabulü [P2 notlarında](p2.md) açıklanır; `--ports` RustScan keşif kümesidir. P3'te yalnız Nmap'in aktif probla doğruladığı HTTP(S) servisi web görevi üretir; port tablosu tahmini üretmez. `doctor` ve `setup` henüz uygulanmadı.
+P2'nin tarihsel kabulü [P2 notlarında](p2.md) açıklanır; `--ports` RustScan keşif kümesidir. P3'te yalnız Nmap'in aktif probla doğruladığı HTTP(S) servisi web görevi üretir; port tablosu tahmini üretmez. `doctor` ve `setup` WSL'de doğrulandı ([P4 notları](p4.md)); temiz Kali VM'de sıfırdan kurulum kabulü P5'tedir.
 
 P2'nin birleşik kodu üzerinde 83 test geçti; iki child-process helper harness tarafından `ignored` işaretlenir ve parent testler tarafından ayrıca çalıştırılır. Biçim kontrolü, tüm hedeflerde uyarısız Clippy ve build geçti. Bağımsız kabul; hedef hatası, iptal, hash'li kanıt kurtarma, seyrek Nmap gruplarında ortak hedef süresi ve doğrulanmamış `2.3.0` binary reddini kapsar.
 

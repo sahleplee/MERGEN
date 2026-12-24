@@ -94,7 +94,7 @@ fn directory_limits_follow_profiles() {
 }
 
 #[test]
-fn cli_preview_and_unavailable_doctor_have_distinct_exit_codes() {
+fn cli_preview_and_missing_tool_doctor_have_distinct_exit_codes() {
     let binary = env!("CARGO_BIN_EXE_mergen");
     let preview = std::process::Command::new(binary)
         .args(["scan", "192.0.2.10", "--dry-run"])
@@ -105,6 +105,7 @@ fn cli_preview_and_unavailable_doctor_have_distinct_exit_codes() {
     assert_eq!(value["execution_available"], true);
 
     let live = std::process::Command::new(binary)
+        .env("PATH", "")
         .args(["doctor"])
         .output()
         .unwrap();

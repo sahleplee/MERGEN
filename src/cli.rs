@@ -1,9 +1,11 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use mergen::{
+    doctor,
     model::Profile,
     report::{export_json, write_json},
     scan::{self, ScanOptions},
     scope::Scope,
+    setup::{self, SetupOptions},
     store::Store,
 };
 use serde_json::json;
@@ -35,6 +37,8 @@ enum Command {
     Setup {
         #[arg(long)]
         yes: bool,
+        #[arg(long)]
+        dry_run: bool,
     },
     Scan {
         /// Add this target to the scope file's allow list.
@@ -104,7 +108,6 @@ pub fn run_cli() -> ExitCode {
 }
 
 fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
-    let unavailable = |name: &str| (2, format!("{name} is not implemented yet"));
     match command {
         Command::Scan {
             target,
@@ -245,8 +248,38 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
             println!("{preview:#}");
             Ok(())
         }
-        Command::Doctor => Err(unavailable("doctor")),
-        Command::Setup { .. } => Err(unavailable("setup")),
+        Command::Doctor => {
+            let data_directory = history_directory(data_dir)?;
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(runtime)?;
+            let report = rt.block_on(doctor::run(&data_directory)).map_err(runtime)?;
+            let mut stdout = io::stdout().lock();
+            serde_json::to_writer_pretty(&mut stdout, &report).map_err(runtime)?;
+            writeln!(stdout).map_err(runtime)?;
+            if report.ok {
+                Ok(())
+            } else {
+                Err((2, "doctor found missing or invalid prerequisites".into()))
+            }
+        }
+        Command::Setup { yes, dry_run } => {
+            let data_directory = history_directory(data_dir)?;
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(runtime)?;
+            match rt.block_on(setup::execute(SetupOptions {
+                data_directory,
+                yes,
+                dry_run,
+            })) {
+                Ok(0) => Ok(()),
+                Ok(code) => Err((code, "setup did not complete cleanly".into())),
+                Err(error) => Err(error),
+            }
+        }
         Command::Scans {
             command: ScansCommand::List,
         } => {

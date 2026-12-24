@@ -51,9 +51,30 @@ pub async fn run(_: RunSpec, _: tokio::sync::watch::Receiver<bool>) -> io::Resul
     ))
 }
 
+#[cfg(windows)]
+pub async fn run_with_env(
+    _: RunSpec,
+    _: &[(OsString, OsString)],
+    _: tokio::sync::watch::Receiver<bool>,
+) -> io::Result<RunOutcome> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "process groups are not supported on Windows",
+    ))
+}
+
 #[cfg(unix)]
 pub async fn run(
     spec: RunSpec,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) -> io::Result<RunOutcome> {
+    run_with_env(spec, &[], cancel).await
+}
+
+#[cfg(unix)]
+pub async fn run_with_env(
+    spec: RunSpec,
+    env: &[(OsString, OsString)],
     mut cancel: tokio::sync::watch::Receiver<bool>,
 ) -> io::Result<RunOutcome> {
     let stdout_file = create_output(&spec.stdout_path).await?;
@@ -81,6 +102,9 @@ pub async fn run(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    for (key, value) in env {
+        command.env(key, value);
+    }
     use std::os::unix::process::CommandExt;
     command.as_std_mut().process_group(0);
     #[cfg(target_os = "linux")]

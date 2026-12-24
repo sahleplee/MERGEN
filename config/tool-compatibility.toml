@@ -6,6 +6,7 @@ package_source = "Kali APT"
 
 [[tools]]
 name = "rustscan"
+apt_package = "rustscan"
 target_version = "2.4.1"
 source_url = "https://www.kali.org/tools/rustscan/"
 qualification = "pending"
@@ -23,6 +24,7 @@ development_qualification = "Passed loopback discovery -> Nmap 7.991 -> SQLite -
 
 [[tools]]
 name = "nmap"
+apt_package = "nmap"
 target_version = "7.99"
 development_versions = ["7.991"]
 source_url = "https://www.kali.org/tools/nmap/"
@@ -30,6 +32,7 @@ qualification = "pending"
 
 [[tools]]
 name = "feroxbuster"
+apt_package = "feroxbuster"
 target_version = "2.13.1"
 source_url = "https://www.kali.org/tools/feroxbuster/"
 qualification = "pending"
@@ -46,6 +49,7 @@ default_wordlist_provenance = "config/web-small.provenance.md"
 
 [[tools]]
 name = "bubblewrap"
+apt_package = "bubblewrap"
 target_version = "0.13.1"
 source_url = "https://www.kali.org/tools/bubblewrap/"
 qualification = "pending"
@@ -53,3 +57,22 @@ required_check = "Doctor must exercise the required mount and user namespace ope
 development_package_installed = "0.13.1-1"
 development_binary_sha256 = "263a40b4dca7b24d47c05bf2f64d05093dbefa8577c556c9a185040a173bf7b8"
 development_namespace_smoke = "Real prepared Ferox filesystem view and --version succeeded; full VM qualification pending"
+
+[[tools]]
+name = "curl"
+apt_package = "curl"
+target_version = "8.22.0"
+qualification = "pending"
+development_package_installed = "8.22.0-1"
+
+[[tools]]
+name = "getent"
+apt_package = "libc-bin"
+qualification = "pending"
+development_package_installed = "2.43-7"
+
+[[tools]]
+name = "ca-certificates"
+apt_package = "ca-certificates"
+qualification = "pending"
+ca_bundle = "/etc/ssl/certs/ca-certificates.crt"

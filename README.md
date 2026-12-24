@@ -49,7 +49,7 @@ Hedefler sırayla işlenir; aynı anda bir ağ görevi çalışır. RustScan'in 
 
 Kali paketi `2.4.1-0kali1`, upstream sürüm `2.4.1` kaynaklarındaki Cargo sürümü nedeniyle `2.3.0` bildirir. Genel bir `2.3.0` izni verilmez: yalnız bu bildirimi ve doğrulanmış Kali executable SHA-256 değerini birlikte taşıyan build desteklenir. Hash, bu build'in uyumluluk kimliğidir; güvenlik imzası değildir. Tarihsel P2 teslimatında 83 otomasyon testi ve gerçek RustScan → Nmap loopback kabulü geçti: HTTP/SSH servisleri kanıtla tanımlandı; timeout denemesi keşif sonuçlarını koruyup kısmi sonuç verdi. Nmap 7.991 geliştirme sürümüdür; hedef Nmap 7.99 uyumluluğu bekliyor.
 
-Doğrulanmış HTTP(S) servisleri web akışına kaynak kanıtıyla bağlanır; yalnız port numarası veya tablo tahmini yeterli değildir. `doctor` ve `setup` P4, tam Kali VM pilotu P5'tir. Önceki ağ kabulü [P2 notlarında](docs/p2.md), tarihsel ölçümler [P1 notlarında](docs/p1.md) yer alır.
+Doğrulanmış HTTP(S) servisleri web akışına kaynak kanıtıyla bağlanır; yalnız port numarası veya tablo tahmini yeterli değildir. `doctor` ve `setup` P4 kapsamında eklendi ([P4 notları](docs/p4.md)); tam Kali VM pilotu P5'tir. Önceki ağ kabulü [P2 notlarında](docs/p2.md), tarihsel ölçümler [P1 notlarında](docs/p1.md) yer alır.
 
 ## Web ve dizin keşfi
 
@@ -71,6 +71,18 @@ cargo +1.100.0 run --locked -- scan http://127.0.0.1:19080/app/ --profile standa
 Son WSL kabulünde 115 test ve ayrıca iki gerçek izolasyon testi geçti. Gerçek URL standard ve RustScan → Nmap → HTTP → Ferox taramaları exit 0 verdi; geçmiş/JSON/kanıt hash'leri eşleşti. Bu yerel geliştirme kabulüdür; tam Kali VM pilotu P5'tir.
 
 Varsayılan küçük SecLists listesi veya standard için `--wordlist words.txt` kullanılır. `--http-rate` 1–5'tir. Her Ferox görevinde normal başlangıç GET'ine ek iki kullanıcı onaylı kontrol isteği önizleme/raporda açıklanır; sonra kelimeler seçilen hızda taranır. Native istekler aynı origin süre/hız bütçesinde, Ferox evreleri arasında bir saniyelik bariyerle yürür. TLS doğrulaması açıktır; `--insecure-tls` tüm web evrelerine uygulanır. İzolasyon önkoşulu başarısızsa HTTP korunur, dizin aşaması gerekçeli kısmi kalır. Güncel kabul kaydı ve sınırlar [P3 notlarındadır](docs/p3.md).
+
+## Kurulum ve önkoşul kontrolü
+
+`mergen doctor` salt okunur şekilde araç sürümlerini, RustScan Kali build kimliğini, gerçek Bubblewrap mount/namespace izolasyonunu, gömülü wordlist/lisans SHA-256 özetlerini, CA bundle'ı ve veri dizini izinlerini doğrular.
+
+```sh
+mergen doctor
+mergen setup --dry-run
+mergen setup --yes
+```
+
+`mergen setup` yalnız manifestte tanımlı uyumlu Kali APT sürümlerini kurar; uyumlu paketler zaten kuruluysa değişiklik yapmadan `already_satisfied` döner. Ayrıntılar [P4 notlarındadır](docs/p4.md).
 
 ## Geçmiş ve raporlar
 

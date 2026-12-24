@@ -30,4 +30,10 @@ Kanıt yolları veri dizinine göreli iki bileşenlidir. Eski Nmap ve P2 araç d
 
 `scans list`, `scans show <id>` ve `report <id> --format json` geçmişi gösterir. `--output` mevcut dosyanın üzerine yazmaz. Başarı 0, çalışma hatası 1, geçersiz girdi/önkoşul 2, kısmi/timeout/çıktı sınırı 3, SIGINT 130'dur. Hatalı görev yalnız bağımlı işi engeller; bağımsız hedefler ve önceki kanıtlar korunur. Kalıcı final durum hatası açık bildirilir; eksik sonuç tamamlandı sayılmaz.
 
-Güncel kabul ve platform sınırları [P3 notlarında](p3.md), süreç descendant garantisi [runner notlarında](runner.md) açıklanır. P4 doctor/setup, P5 tam VM pilotu ve Nmap 7.99 kabulü bekler; mevcut Nmap geliştirme sürümü 7.991'dir.
+## Kurulum ve önkoşul kontrolü
+
+`mergen doctor` salt okunur çalışır; `--data-dir` veya üst dizinlerini oluşturmaz ve izinleri değiştirmez. Platformu, `PATH` üzerindeki `rustscan`/`nmap`/`feroxbuster`/`bwrap`/`curl`/`getent` araç ve sürümlerini, gerçek Bubblewrap user/PID namespace mount smoke testini, gömülü SecLists wordlist/lisans SHA-256 özetlerini, sistem CA dosyalarını ve veri dizini izinlerini JSON olarak raporlar. Eksik veya hatalı önkoşulda çıkış kodu `2` döner.
+
+`mergen setup [--dry-run] [--yes]` yalnız `config/tool-compatibility.toml` manifestindeki uyumlu Kali APT paketlerini yönetir. `--dry-run` paketleri, simüle edilen bağımlılık/boyutları ve ayrıcalıklı komutu çalıştırmadan gösterir. Uyumlu paketler kuruluysa `sudo`/`apt-get install` çalıştırmaz. Uyumsuz aday sürüm veya simüle edilen paket kaldırma reddedilir (çıkış `2`). Etkileşimsiz değişiklik `--yes` ister; APT için otomatik rollback yoktur, kısmi hata `dpkg-query` farkıyla raporlanır (çıkış `1`). Ayrıntılar [P4 notlarındadır](p4.md).
+
+Güncel kabul ve platform sınırları [P4 notlarında](p4.md) ve [P3 notlarında](p3.md), süreç descendant garantisi [runner notlarında](runner.md) açıklanır. P5 tam VM pilotu, temiz Kali kurulum tekrarı ve Nmap 7.99 kabulü bekler; mevcut Nmap geliştirme sürümü 7.991'dir.

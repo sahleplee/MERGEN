@@ -1,10 +1,14 @@
 pub mod adapters;
+#[cfg(unix)]
+pub mod doctor;
 pub mod model;
 pub mod report;
 pub mod runner;
 #[cfg(unix)]
 pub mod scan;
 pub mod scope;
+#[cfg(unix)]
+pub mod setup;
 pub mod soft404;
 #[cfg(unix)]
 pub mod store;
