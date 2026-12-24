@@ -363,4 +363,145 @@ fn tui_cve_tab_search_and_diff_modal_render() {
     terminal.draw(|f| app.draw(f)).unwrap();
     let diff_screen = buffer_text(&terminal);
     assert!(diff_screen.contains("127.0.0.1:8080"), "{diff_screen}");
+    assert!(!diff_screen.contains('\x1b'), "raw ANSI leak in diff modal");
+}
+
+#[test]
+fn tui_deduplicates_ports_hides_soft404_probes_and_has_zero_ansi_leaks() {
+    let mut terminal = Terminal::new(TestBackend::new(120, 42)).unwrap();
+    let mut app = App::new(PathBuf::from("/tmp/mergen-test-data"), Lang::Tr);
+    let report = Report {
+        schema_version: REPORT_SCHEMA_VERSION,
+        scan: Scan {
+            id: "scan-ux01".into(),
+            modules: vec!["rustscan_port_discovery".into()],
+            scope: Scope::parse(Some("10.114.132.194"), None).unwrap(),
+            profile: Profile::Standard,
+            limits: Profile::Standard.limits(),
+            insecure_tls: false,
+            status: ScanStatus::Completed,
+            started_at: "2026-12-24T20:59:31Z".into(),
+            finished_at: Some("2026-12-24T21:01:18Z".into()),
+        },
+        tasks: vec![],
+        observations: vec![
+            Observation::OpenTcpPort {
+                address: "10.114.132.194".parse().unwrap(),
+                port: NonZeroU16::new(22).unwrap(),
+                evidence_id: "ev-rs".into(),
+            },
+            Observation::OpenTcpPort {
+                address: "10.114.132.194".parse().unwrap(),
+                port: NonZeroU16::new(22).unwrap(),
+                evidence_id: "ev-nm".into(),
+            },
+            Observation::Service {
+                address: "10.114.132.194".parse().unwrap(),
+                port: NonZeroU16::new(22).unwrap(),
+                name: "ssh".into(),
+                method: ServiceMethod::Probed,
+                tls: false,
+                product: Some("OpenSSH".into()),
+                version: Some("9.6p1".into()),
+                extrainfo: None,
+                cpes: vec![],
+                scripts: vec![],
+                evidence_id: "ev-nm".into(),
+            },
+            Observation::HttpResponse {
+                url: "http://10.114.132.194:31337/".into(),
+                address: "10.114.132.194".parse().unwrap(),
+                status: 200,
+                location: None,
+                body_sha256: Some("abc".into()),
+                body_complete: true,
+                classification: "distinct".into(),
+                reference_evidence_ids: vec![],
+                security_info: None,
+                evidence_id: "ev-h1".into(),
+            },
+            Observation::HttpResponse {
+                url: "http://10.114.132.194:31337/__mergen_missing_scan-ux01_4_0".into(),
+                address: "10.114.132.194".parse().unwrap(),
+                status: 404,
+                location: None,
+                body_sha256: Some("def".into()),
+                body_complete: true,
+                classification: "unclassified".into(),
+                reference_evidence_ids: vec![],
+                security_info: None,
+                evidence_id: "ev-h2".into(),
+            },
+            Observation::DirectoryCandidate {
+                url: "http://10.114.132.194:31337/admin/".into(),
+                address: "10.114.132.194".parse().unwrap(),
+                status: 200,
+                evidence_id: "ev-d1".into(),
+            },
+        ],
+        evidence: vec![],
+        findings: vec![],
+    };
+    app.history.scans.push(Scan {
+        id: report.scan.id.clone(),
+        modules: report.scan.modules.clone(),
+        scope: report.scan.scope.clone(),
+        profile: report.scan.profile,
+        limits: Profile::Standard.limits(),
+        insecure_tls: false,
+        status: ScanStatus::Completed,
+        started_at: report.scan.started_at.clone(),
+        finished_at: report.scan.finished_at.clone(),
+    });
+    app.history.loaded_report = Some(report);
+    app.tab = Tab::History;
+
+    for sub in 0..5 {
+        app.history.sub_tab = sub;
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let screen = buffer_text(&terminal);
+        assert!(
+            !screen.contains('\x1b') && !screen.contains("[1;36m") && !screen.contains("[0m"),
+            "raw ANSI leak in History sub-tab {sub}:\n{screen}"
+        );
+        if sub == 0 {
+            assert_eq!(
+                screen.matches("10.114.132.194:22").count(),
+                1,
+                "port 22 duplicated in summary:\n{screen}"
+            );
+            assert!(
+                !screen.contains("__mergen_missing_"),
+                "internal soft-404 probe leaked into summary:\n{screen}"
+            );
+            assert!(screen.contains("Soft-404 kalibrasyonu: 1"), "{screen}");
+            assert!(screen.contains("http://10.114.132.194:31337/"), "{screen}");
+            assert!(
+                screen.contains("http://10.114.132.194:31337/admin/"),
+                "{screen}"
+            );
+        }
+        if sub == 2 {
+            assert!(
+                !screen.contains("__mergen_missing_"),
+                "internal soft-404 probe leaked into HTTP tab:\n{screen}"
+            );
+            assert!(
+                screen.contains("http://10.114.132.194:31337/admin/"),
+                "{screen}"
+            );
+            assert!(screen.contains("DİZİN"), "{screen}");
+        }
+    }
+
+    // ConfirmScan modal must also emit zero raw ANSI sequences.
+    app.tab = Tab::NewScan;
+    app.form.target = "10.114.132.194".into();
+    app.modal = Modal::ConfirmScan;
+    terminal.draw(|f| app.draw(f)).unwrap();
+    let confirm = buffer_text(&terminal);
+    assert!(
+        !confirm.contains('\x1b') && !confirm.contains("[1;36m"),
+        "raw ANSI leak in ConfirmScan:\n{confirm}"
+    );
 }

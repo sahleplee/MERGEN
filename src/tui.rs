@@ -3,7 +3,10 @@ use crate::{
     diff::{self, ScanDiff},
     display::{self, Lang},
     doctor::{self, DoctorReport},
-    model::{Finding, Observation, Profile, Report, Scan, ScanStatus, ServiceMethod},
+    model::{
+        Finding, FindingStatus, HttpSecurityInfo, Observation, Profile, Report, Scan, ScanStatus,
+        ScriptOutput, ServiceMethod, Severity, TaskStatus,
+    },
     presets::{self, Preset},
     report::export_json,
     report_export,
@@ -1207,12 +1210,12 @@ impl App {
                         }
                     } else if tr {
                         format!(
-                            "Gömülü: {} (tam DB: mergen cve update)",
+                            "Gömülü: {} (tam DB: [5: CVE] → [u])",
                             self.cve_status.bundled_entries
                         )
                     } else {
                         format!(
-                            "Bundled: {} (full DB: mergen cve update)",
+                            "Bundled: {} (full DB: [5: CVE] → [u])",
                             self.cve_status.bundled_entries
                         )
                     },
@@ -1223,6 +1226,27 @@ impl App {
                     },
                 ),
             ]),
+            Line::from(vec![
+                Span::raw("KEV/EPSS/Deb: "),
+                Span::styled(
+                    format!(
+                        "{} / {} / {}",
+                        self.cve_status.kev_entries,
+                        self.cve_status.epss_count,
+                        self.cve_status.debian_fix_count
+                    ),
+                    Style::default().fg(Color::Cyan),
+                ),
+            ]),
+            Line::from(""),
+            Line::from(Span::styled(
+                if tr {
+                    "[r] Kontrolleri Yenile"
+                } else {
+                    "[r] Refresh Checks"
+                },
+                Style::default().fg(Color::DarkGray),
+            )),
         ];
         let info = Paragraph::new(lines)
             .block(Block::default().borders(Borders::ALL).title(if tr {
@@ -1351,9 +1375,15 @@ impl App {
         }
         lines.push(Line::from(Span::styled(
             if tr {
-                "[↑/↓] Alan  [Enter] Düzenle  [p] Şablon  [w] Kaydet  [s] Başlat"
+                format!(
+                    "[↑/↓] Alan  [Enter] Düzenle  [p] Şablon ({})  [w] Kaydet  [s] Başlat",
+                    self.presets.len()
+                )
             } else {
-                "[↑/↓] Field [Enter] Edit     [p] Preset  [w] Save    [s] Start"
+                format!(
+                    "[↑/↓] Field [Enter] Edit     [p] Preset ({})  [w] Save    [s] Start",
+                    self.presets.len()
+                )
             },
             Style::default().fg(Color::DarkGray),
         )));
@@ -1489,13 +1519,24 @@ impl App {
         } else {
             " No active scan. Switch to [1: New Scan] to launch one.".into()
         };
-        let bar = Paragraph::new(summary_text).block(Block::default().borders(Borders::ALL).title(
-            if tr {
-                " Tarama Durumu "
-            } else {
-                " Scan Status "
-            },
-        ));
+        let bar_color = if self.live.running {
+            Color::Yellow
+        } else if self.live.last_error.is_some() {
+            Color::Red
+        } else if self.live.last_scan_id.is_some() {
+            Color::Green
+        } else {
+            Color::Gray
+        };
+        let bar = Paragraph::new(Line::from(Span::styled(
+            summary_text,
+            Style::default().fg(bar_color).add_modifier(Modifier::BOLD),
+        )))
+        .block(Block::default().borders(Borders::ALL).title(if tr {
+            " Tarama Durumu "
+        } else {
+            " Scan Status "
+        }));
         frame.render_widget(bar, rows[0]);
 
         let cols = Layout::default()
@@ -1557,7 +1598,22 @@ impl App {
             .live
             .logs
             .iter()
-            .map(|s| Line::from(s.as_str()))
+            .map(|s| {
+                let color = if s.contains("[TAMAM]") || s.contains("[OK]") {
+                    Color::Green
+                } else if s.contains("[ÇALIŞIYOR]") || s.contains("[RUNNING]") {
+                    Color::Yellow
+                } else if s.contains("[HATA]") || s.contains("[FAIL]") {
+                    Color::Red
+                } else if s.contains("[ATLANDI]") || s.contains("[SKIPPED]") {
+                    Color::Magenta
+                } else if s.contains("[BİTTİ]") || s.contains("[DONE]") {
+                    Color::Cyan
+                } else {
+                    Color::Gray
+                };
+                Line::from(Span::styled(s.as_str(), Style::default().fg(color)))
+            })
             .collect();
         let logs = Paragraph::new(log_lines)
             .block(Block::default().borders(Borders::ALL).title(if tr {
@@ -1661,208 +1717,655 @@ impl App {
             .divider(" │ ");
         frame.render_widget(sub_tabs, right[0]);
 
-        let detail_text = match &self.history.loaded_report {
-            Some(rep) => self.format_history_subtab(rep),
-            None => {
+        let detail_lines: Vec<Line<'static>> = match &self.history.loaded_report {
+            Some(rep) => self.format_history_lines(rep),
+            None => vec![Line::from(Span::styled(
                 if tr {
-                    "Kayıtlı tarama seçilmedi veya geçmiş boş.".into()
+                    "Kayıtlı tarama seçilmedi veya geçmiş boş."
                 } else {
-                    "No scan selected or history is empty.".into()
-                }
-            }
+                    "No scan selected or history is empty."
+                },
+                Style::default().fg(Color::DarkGray),
+            ))],
         };
-        let detail = Paragraph::new(detail_text)
+        let detail = Paragraph::new(detail_lines)
             .block(Block::default().borders(Borders::ALL).title(if tr {
-                " Detaylar ([e] JSON dışa aktar) "
+                " Detaylar  [←/→] Sekme  [e] JSON  [h] HTML  [m] MD  [n] Tekrar  [d] Fark "
             } else {
-                " Details ([e] Export JSON) "
+                " Details   [←/→] Tab    [e] JSON  [h] HTML  [m] MD  [n] Re-run  [d] Diff "
             }))
             .wrap(Wrap { trim: false })
             .scroll((self.history.detail_scroll, 0));
         frame.render_widget(detail, right[1]);
     }
 
-    fn format_history_subtab(&self, rep: &Report) -> String {
+    fn format_history_lines(&self, rep: &Report) -> Vec<Line<'static>> {
         let tr = self.lang.is_tr();
+        let port_services = unique_port_services(rep);
+        let (web_entries, soft404_count) = accessible_web_entries(rep);
+        let mut lines: Vec<Line<'static>> = Vec::new();
+
         match self.history.sub_tab {
-            0 => display::render_report_text(rep, self.lang),
-            1 => {
-                let mut out = String::new();
-                for o in &rep.observations {
-                    match o {
-                        Observation::OpenTcpPort { address, port, .. } => {
-                            out.push_str(&format!("[TCP] {address}:{port}\n"));
-                        }
-                        Observation::Service {
-                            address,
-                            port,
-                            name,
-                            method,
-                            tls,
-                            product,
-                            version,
-                            scripts,
-                            ..
-                        } => {
-                            let m = match (method, tr) {
-                                (ServiceMethod::Probed, true) => "aktif prob (probed)",
-                                (ServiceMethod::Table, true) => "tablo tahmini (table)",
-                                (ServiceMethod::Probed, false) => "probed",
-                                (ServiceMethod::Table, false) => "table guess",
-                            };
-                            let detail = match (product.as_deref(), version.as_deref()) {
-                                (Some(p), Some(v)) => format!(" ({p} {v})"),
-                                (Some(p), None) => format!(" ({p})"),
-                                (None, Some(v)) => format!(" ({v})"),
-                                (None, None) => String::new(),
-                            };
-                            let tls_s = if *tls { " [TLS]" } else { "" };
-                            out.push_str(&format!(
-                                "[SVC] {address}:{port} -> {name}{detail}{tls_s} [{m}]\n"
-                            ));
-                            for s in scripts {
-                                out.push_str(&format!("      [script:{}] {}\n", s.id, s.output));
-                            }
-                        }
-                        _ => {}
+            0 => {
+                // Header card
+                let st_color = match rep.scan.status {
+                    ScanStatus::Completed => Color::Green,
+                    ScanStatus::Partial | ScanStatus::Cancelled | ScanStatus::Interrupted => {
+                        Color::Yellow
                     }
-                }
-                if out.is_empty() {
+                    ScanStatus::Failed => Color::Red,
+                    ScanStatus::Running => Color::Cyan,
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        if tr {
+                            "MERGEN Tarama Raporu"
+                        } else {
+                            "MERGEN Scan Report"
+                        },
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw("  •  "),
+                    Span::styled(
+                        rep.scan.id.clone(),
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw("  "),
+                    Span::styled(
+                        format!(
+                            "[{}]",
+                            display::scan_status_label(&rep.scan.status, self.lang)
+                                .to_ascii_uppercase()
+                        ),
+                        Style::default().fg(st_color).add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "{}: {}  |  {}: {:?}  |  TLS: {}",
+                        if tr { "Hedef" } else { "Target" },
+                        format_scope_targets(&rep.scan.scope),
+                        if tr { "Profil" } else { "Profile" },
+                        rep.scan.profile,
+                        if rep.scan.insecure_tls {
+                            if tr { "KAPALI" } else { "OFF" }
+                        } else if tr {
+                            "AÇIK"
+                        } else {
+                            "ON"
+                        }
+                    ),
+                    Style::default().fg(Color::Gray),
+                )));
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "{} → {}",
+                        rep.scan.started_at,
+                        rep.scan.finished_at.as_deref().unwrap_or("-")
+                    ),
+                    Style::default().fg(Color::DarkGray),
+                )));
+                lines.push(Line::from(""));
+
+                // Metric strip
+                let active_cves = rep
+                    .findings
+                    .iter()
+                    .filter(|f| f.status != FindingStatus::NotAffected)
+                    .count();
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!(
+                            "● {} {}",
+                            port_services.len(),
+                            if tr { "Açık Port" } else { "Open Ports" }
+                        ),
+                        Style::default()
+                            .fg(if port_services.is_empty() {
+                                Color::DarkGray
+                            } else {
+                                Color::Green
+                            })
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw("   "),
+                    Span::styled(
+                        format!(
+                            "● {} {}",
+                            web_entries.len(),
+                            if tr { "Web / Dizin" } else { "Web / Dirs" }
+                        ),
+                        Style::default()
+                            .fg(if web_entries.is_empty() {
+                                Color::DarkGray
+                            } else {
+                                Color::Cyan
+                            })
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw("   "),
+                    Span::styled(
+                        format!(
+                            "● {} {}",
+                            active_cves,
+                            if tr { "CVE Adayı" } else { "CVE Cand." }
+                        ),
+                        Style::default()
+                            .fg(if active_cves > 0 {
+                                Color::LightRed
+                            } else {
+                                Color::Green
+                            })
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw("   "),
+                    Span::styled(
+                        format!(
+                            "● {} {}",
+                            rep.evidence.len(),
+                            if tr { "Kanıt" } else { "Evidence" }
+                        ),
+                        Style::default().fg(Color::Gray),
+                    ),
+                ]));
+                lines.push(Line::from(""));
+
+                // Open ports & services (deduplicated)
+                lines.push(Line::from(Span::styled(
                     if tr {
-                        "Port veya servis gözlemi yok.".into()
+                        "Açık Portlar ve Servisler"
                     } else {
-                        "No port or service observations.".into()
+                        "Open Ports & Services"
+                    },
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                if port_services.is_empty() {
+                    if !rep.scan.scope.network.is_empty() {
+                        lines.push(Line::from(Span::styled(
+                            if tr {
+                                "  ! Açık TCP portu bulunmadı (hedef açılışta/erişilemez olabilir, firewall filtreliyor olabilir veya portlar quick ilk 1.000 dışındadır)."
+                            } else {
+                                "  ! No open TCP ports found (target may be booting/unreachable, filtered, or outside quick top-1000)."
+                            },
+                            Style::default().fg(Color::Yellow),
+                        )));
+                    } else {
+                        lines.push(Line::from(Span::styled(
+                            if tr {
+                                "  (Sadece URL taraması — port keşfi yapılmadı)"
+                            } else {
+                                "  (URL-only scan — no port discovery run)"
+                            },
+                            Style::default().fg(Color::DarkGray),
+                        )));
                     }
                 } else {
-                    out
+                    for ps in &port_services {
+                        lines.push(render_port_service_line(ps, tr, false));
+                    }
+                }
+                lines.push(Line::from(""));
+
+                // Accessible web / directory endpoints
+                lines.push(Line::from(Span::styled(
+                    if tr {
+                        "Erişilebilir Web ve Dizin Yolları"
+                    } else {
+                        "Accessible Web & Directory Paths"
+                    },
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                if web_entries.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        if tr {
+                            "  - Web yanıtı veya dizin adayı bulunmadı."
+                        } else {
+                            "  - No web responses or directory candidates found."
+                        },
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                } else {
+                    for entry in web_entries.iter().take(12) {
+                        let mut spans = vec![
+                            Span::raw("  "),
+                            Span::styled(
+                                format!("[{}]", entry.status),
+                                Style::default()
+                                    .fg(status_color(entry.status))
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::raw(" "),
+                            Span::styled(
+                                format!("[{}] ", entry.kind_label(tr)),
+                                Style::default().fg(Color::DarkGray),
+                            ),
+                            Span::styled(
+                                entry.url.clone(),
+                                Style::default().fg(if (200..300).contains(&entry.status) {
+                                    Color::White
+                                } else {
+                                    Color::Gray
+                                }),
+                            ),
+                        ];
+                        if let Some(loc) = &entry.location {
+                            spans.push(Span::styled(
+                                format!(" → {loc}"),
+                                Style::default().fg(Color::Yellow),
+                            ));
+                        }
+                        if let Some(info) = &entry.security_info
+                            && let Some(tech) = info.technologies.first()
+                        {
+                            spans.push(Span::styled(
+                                format!("  ({tech})"),
+                                Style::default().fg(Color::Cyan),
+                            ));
+                        }
+                        lines.push(Line::from(spans));
+                    }
+                    if web_entries.len() > 12 {
+                        lines.push(Line::from(Span::styled(
+                            if tr {
+                                format!(
+                                    "  ... {} yol daha — tümünü görmek için [HTTP & Dizin] sekmesine geçin.",
+                                    web_entries.len() - 12
+                                )
+                            } else {
+                                format!(
+                                    "  ... {} more — switch to [HTTP & Dirs] tab to view all.",
+                                    web_entries.len() - 12
+                                )
+                            },
+                            Style::default().fg(Color::DarkGray),
+                        )));
+                    }
+                }
+                if soft404_count > 0 {
+                    lines.push(Line::from(Span::styled(
+                        if tr {
+                            format!(
+                                "  (Soft-404 kalibrasyonu: {soft404_count} dahili kontrol gizlendi)"
+                            )
+                        } else {
+                            format!(
+                                "  (Soft-404 calibration: {soft404_count} internal probe(s) hidden)"
+                            )
+                        },
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                }
+                lines.push(Line::from(""));
+
+                // CVE summary
+                lines.push(Line::from(Span::styled(
+                    if tr {
+                        "CVE Adayları Özeti"
+                    } else {
+                        "CVE Candidates Summary"
+                    },
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                if rep.findings.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        if tr {
+                            "  ● Eşleşen CVE adayı yok."
+                        } else {
+                            "  ● No matching CVE candidates."
+                        },
+                        Style::default().fg(Color::Green),
+                    )));
+                } else {
+                    for f in rep.findings.iter().take(6) {
+                        lines.push(render_cve_compact_line(f, self.lang));
+                    }
+                    if rep.findings.len() > 6 {
+                        lines.push(Line::from(Span::styled(
+                            if tr {
+                                format!(
+                                    "  ... {} aday daha — [CVE Adayları] sekmesine geçin.",
+                                    rep.findings.len() - 6
+                                )
+                            } else {
+                                format!(
+                                    "  ... {} more — switch to [CVE Candidates] tab.",
+                                    rep.findings.len() - 6
+                                )
+                            },
+                            Style::default().fg(Color::DarkGray),
+                        )));
+                    }
+                }
+            }
+            1 => {
+                if port_services.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        if tr {
+                            "Port veya servis gözlemi yok."
+                        } else {
+                            "No port or service observations."
+                        },
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        if tr {
+                            format!("{} benzersiz açık TCP portu:", port_services.len())
+                        } else {
+                            format!("{} unique open TCP port(s):", port_services.len())
+                        },
+                        Style::default()
+                            .fg(Color::Green)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                    lines.push(Line::from(""));
+                    for ps in &port_services {
+                        lines.push(render_port_service_line(ps, tr, true));
+                        for cpe in &ps.cpes {
+                            lines.push(Line::from(Span::styled(
+                                format!("      CPE: {cpe}"),
+                                Style::default().fg(Color::DarkGray),
+                            )));
+                        }
+                        for s in &ps.scripts {
+                            lines.push(Line::from(vec![
+                                Span::styled(
+                                    format!("      [script:{}] ", s.id),
+                                    Style::default()
+                                        .fg(Color::Yellow)
+                                        .add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(s.output.clone(), Style::default().fg(Color::Gray)),
+                            ]));
+                        }
+                    }
                 }
             }
             2 => {
-                let mut out = String::new();
-                for o in &rep.observations {
-                    match o {
-                        Observation::HttpResponse {
-                            url,
-                            status,
-                            classification,
-                            location,
-                            security_info,
-                            ..
-                        } => {
-                            out.push_str(&format!("[HTTP {status}] {url} ({classification})"));
-                            if let Some(loc) = location {
-                                out.push_str(&format!(" -> {loc}"));
-                            }
-                            out.push('\n');
-                            if let Some(info) = security_info {
-                                if !info.technologies.is_empty() {
-                                    out.push_str(&format!(
-                                        "      {}: {}\n",
-                                        if tr { "Teknoloji" } else { "Tech" },
-                                        info.technologies.join(", ")
-                                    ));
-                                }
-                                if !info.missing_headers.is_empty() {
-                                    out.push_str(&format!(
-                                        "      {}: {}\n",
-                                        if tr {
-                                            "Eksik başlık"
-                                        } else {
-                                            "Missing headers"
-                                        },
-                                        info.missing_headers.join(", ")
-                                    ));
-                                }
-                                for c in &info.cookie_issues {
-                                    out.push_str(&format!("      Cookie: {c}\n"));
-                                }
-                            }
+                lines.push(Line::from(Span::styled(
+                    if tr {
+                        "Erişilebilir Yollar ve Dizinler"
+                    } else {
+                        "Accessible Paths & Directories"
+                    },
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                if web_entries.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        if tr {
+                            "  HTTP yanıtı veya dizin adayı yok."
+                        } else {
+                            "  No HTTP responses or directory candidates."
+                        },
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                } else {
+                    for entry in &web_entries {
+                        let mut spans = vec![
+                            Span::raw("  "),
+                            Span::styled(
+                                format!("[{}]", entry.status),
+                                Style::default()
+                                    .fg(status_color(entry.status))
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::raw(" "),
+                            Span::styled(
+                                format!("{:<7}", entry.kind_label(tr)),
+                                Style::default().fg(if entry.is_dir {
+                                    Color::Cyan
+                                } else {
+                                    Color::Gray
+                                }),
+                            ),
+                            Span::raw(" "),
+                            Span::styled(
+                                entry.url.clone(),
+                                Style::default().fg(if (200..300).contains(&entry.status) {
+                                    Color::White
+                                } else {
+                                    Color::Gray
+                                }),
+                            ),
+                        ];
+                        if let Some(loc) = &entry.location {
+                            spans.push(Span::styled(
+                                format!(" → {loc}"),
+                                Style::default().fg(Color::Yellow),
+                            ));
                         }
-                        Observation::DirectoryCandidate { url, status, .. } => {
-                            out.push_str(&format!("[DIR  {status}] {url}\n"));
+                        if !entry.classification.is_empty()
+                            && entry.classification != "unclassified"
+                        {
+                            spans.push(Span::styled(
+                                format!(
+                                    "  ({})",
+                                    display::classification_label(&entry.classification, self.lang)
+                                ),
+                                Style::default().fg(Color::DarkGray),
+                            ));
                         }
-                        _ => {}
+                        lines.push(Line::from(spans));
                     }
                 }
-                if out.is_empty() {
-                    if tr {
-                        "HTTP veya dizin gözlemi yok.".into()
-                    } else {
-                        "No HTTP or directory observations.".into()
+
+                // Security headers / tech / cookies deduplicated per origin
+                let mut seen_origins = std::collections::BTreeSet::new();
+                let mut sec_lines: Vec<Line<'static>> = Vec::new();
+                for entry in &web_entries {
+                    let Some(info) = &entry.security_info else {
+                        continue;
+                    };
+                    let origin = origin_of(&entry.url);
+                    if !seen_origins.insert(origin.clone()) {
+                        continue;
                     }
-                } else {
-                    out
+                    sec_lines.push(Line::from(Span::styled(
+                        format!("  {origin}"),
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                    if !info.technologies.is_empty() {
+                        sec_lines.push(Line::from(vec![
+                            Span::styled(
+                                format!("    {}: ", if tr { "Teknoloji" } else { "Tech" }),
+                                Style::default().fg(Color::Cyan),
+                            ),
+                            Span::raw(info.technologies.join(", ")),
+                        ]));
+                    }
+                    if !info.present_headers.is_empty() {
+                        sec_lines.push(Line::from(vec![
+                            Span::styled(
+                                format!("    {}: ", if tr { "Mevcut" } else { "Present" }),
+                                Style::default().fg(Color::Green),
+                            ),
+                            Span::raw(info.present_headers.join(", ")),
+                        ]));
+                    }
+                    if !info.missing_headers.is_empty() {
+                        sec_lines.push(Line::from(vec![
+                            Span::styled(
+                                format!(
+                                    "    {}: ",
+                                    if tr {
+                                        "Eksik başlık"
+                                    } else {
+                                        "Missing headers"
+                                    }
+                                ),
+                                Style::default().fg(Color::Yellow),
+                            ),
+                            Span::raw(info.missing_headers.join(", ")),
+                        ]));
+                    }
+                    for c in &info.cookie_issues {
+                        sec_lines.push(Line::from(vec![
+                            Span::styled(
+                                format!("    {}: ", if tr { "Çerez" } else { "Cookie" }),
+                                Style::default().fg(Color::LightRed),
+                            ),
+                            Span::raw(c.clone()),
+                        ]));
+                    }
+                }
+                if !sec_lines.is_empty() {
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(Span::styled(
+                        if tr {
+                            "Güvenlik Başlıkları, Teknoloji ve Çerezler"
+                        } else {
+                            "Security Headers, Technologies & Cookies"
+                        },
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                    lines.extend(sec_lines);
+                }
+                if soft404_count > 0 {
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(Span::styled(
+                        if tr {
+                            format!(
+                                "Soft-404 kalibrasyonu: {soft404_count} dahili kontrol tamamlandı (gürültüyü önlemek için gizlendi)."
+                            )
+                        } else {
+                            format!(
+                                "Soft-404 calibration: {soft404_count} internal probe(s) completed (hidden to reduce noise)."
+                            )
+                        },
+                        Style::default().fg(Color::DarkGray),
+                    )));
                 }
             }
             3 => {
                 if rep.findings.is_empty() {
-                    return if tr {
-                        "Doğrulanmış (probed) servis sürümü/CPE üzerinden eşleşen CVE adayı bulunmadı.\nNot: Port tablosu tahminleri (table) CVE eşleştirmesinde kullanılmaz.".into()
-                    } else {
-                        "No CVE candidates matched probed service versions/CPEs.\nNote: Port-table guesses (table) are excluded from CVE matching.".into()
-                    };
-                }
-                let mut out = String::new();
-                for f in &rep.findings {
-                    let sev = display::severity_label(f.severity, self.lang);
-                    let kev = if f.kev { " [KEV]" } else { "" };
-                    let cvss = f.cvss.map(|c| format!(" CVSS {c:.1}")).unwrap_or_default();
-                    let epss = f
-                        .epss
-                        .map(|e| format!(" EPSS {:.1}%", e * 100.0))
-                        .unwrap_or_default();
-                    let summary = if tr { &f.summary_tr } else { &f.summary_en };
-                    out.push_str(&format!(
-                        "[{sev}] {}{kev}{cvss}{epss} | {} ({})\n  {} [{}]\n",
-                        f.id,
-                        f.target,
-                        f.service,
-                        summary,
-                        display::finding_status_label(f.status, self.lang)
-                    ));
-                    if let Some(note) = &f.backport_note {
-                        out.push_str(&format!("  * {note}\n"));
-                    } else if f.backport_possible {
-                        out.push_str(if tr {
-                            "  ! Dağıtım backport yaması olabilir; doğrulama gerekir.\n"
+                    lines.push(Line::from(Span::styled(
+                        if tr {
+                            "● Doğrulanmış (probed) servis sürümü/CPE üzerinden eşleşen CVE adayı bulunmadı."
                         } else {
-                            "  ! Distro backport patch may apply; verification required.\n"
-                        });
+                            "● No CVE candidates matched probed service versions/CPEs."
+                        },
+                        Style::default().fg(Color::Green),
+                    )));
+                    lines.push(Line::from(Span::styled(
+                        if tr {
+                            "Not: Port tablosu tahminleri (table) CVE eşleştirmesinde kullanılmaz."
+                        } else {
+                            "Note: Port-table guesses (table) are excluded from CVE matching."
+                        },
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                } else {
+                    for f in &rep.findings {
+                        lines.push(render_cve_compact_line(f, self.lang));
+                        let summary = if tr { &f.summary_tr } else { &f.summary_en };
+                        lines.push(Line::from(Span::styled(
+                            format!("    {summary}"),
+                            Style::default().fg(Color::Gray),
+                        )));
+                        if let Some(note) = &f.backport_note {
+                            let c = if f.status == FindingStatus::NotAffected {
+                                Color::Green
+                            } else {
+                                Color::Yellow
+                            };
+                            lines.push(Line::from(Span::styled(
+                                format!("    * {note}"),
+                                Style::default().fg(c),
+                            )));
+                        } else if f.backport_possible {
+                            lines.push(Line::from(Span::styled(
+                                if tr {
+                                    "    ! Dağıtım backport yaması olabilir; doğrulama gerekir."
+                                } else {
+                                    "    ! Distro backport patch may apply; verification required."
+                                },
+                                Style::default().fg(Color::Yellow),
+                            )));
+                        }
+                        if let Some(r) = &f.reference {
+                            lines.push(Line::from(Span::styled(
+                                format!("    Ref: {r}"),
+                                Style::default().fg(Color::DarkGray),
+                            )));
+                        }
+                        lines.push(Line::from(""));
                     }
-                    out.push('\n');
                 }
-                out
             }
             _ => {
-                let mut out = String::new();
+                lines.push(Line::from(Span::styled(
+                    if tr { "Görevler" } else { "Tasks" },
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )));
                 for t in &rep.tasks {
-                    out.push_str(&format!(
-                        "[{}] {} ({})\n",
-                        display::task_status_label(&t.status, self.lang),
-                        t.module,
-                        t.target
-                    ));
+                    let color = match t.status {
+                        TaskStatus::Succeeded => Color::Green,
+                        TaskStatus::Failed | TaskStatus::Interrupted => Color::Red,
+                        TaskStatus::Skipped | TaskStatus::Cancelled => Color::Yellow,
+                        TaskStatus::Running | TaskStatus::Pending => Color::Cyan,
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("  [{}] ", display::task_status_label(&t.status, self.lang)),
+                            Style::default().fg(color).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(format!("{} ", t.module), Style::default().fg(Color::White)),
+                        Span::styled(
+                            format!("({})", t.target),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                    ]));
                 }
-                out.push_str(&format!(
-                    "\n{}: {}\n",
-                    if tr {
-                        "Kanıt dosyası"
-                    } else {
-                        "Evidence files"
-                    },
-                    rep.evidence.len()
-                ));
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "{}: {}",
+                        if tr {
+                            "Kanıt Dosyaları"
+                        } else {
+                            "Evidence Files"
+                        },
+                        rep.evidence.len()
+                    ),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )));
                 for e in &rep.evidence {
                     let hash = e
                         .sha256
                         .as_deref()
-                        .map(|h| &h[..h.len().min(12)])
+                        .map(|h| &h[..h.len().min(16)])
                         .unwrap_or("-");
-                    out.push_str(&format!("  {} [sha256:{hash}...]\n", e.path.display()));
+                    lines.push(Line::from(vec![
+                        Span::raw(format!("  {} ", e.path.display())),
+                        Span::styled(
+                            format!("[sha256:{hash}...]"),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                    ]));
                 }
-                out
             }
         }
+        lines
     }
 
     fn draw_cve(&self, frame: &mut Frame, area: Rect) {
@@ -1915,16 +2418,37 @@ impl App {
                     .epss
                     .map(|e| format!(" {:.1}%", e * 100.0))
                     .unwrap_or_default();
-                let line = format!("[{sev}] {}{kev}{epss}", f.id);
-                let style = if i == self.cve_view.selected {
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
+                let selected = i == self.cve_view.selected;
+                let line = if selected {
+                    Line::from(Span::styled(
+                        format!("[{sev}] {}{kev}{epss}", f.id),
+                        Style::default()
+                            .fg(Color::Black)
+                            .bg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ))
                 } else {
-                    Style::default()
+                    let mut spans = vec![
+                        Span::styled(
+                            format!("[{sev}]"),
+                            Style::default()
+                                .fg(severity_color(f.severity))
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::raw(format!(" {}", f.id)),
+                    ];
+                    if f.kev {
+                        spans.push(Span::styled(
+                            " [KEV]",
+                            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                        ));
+                    }
+                    if !epss.is_empty() {
+                        spans.push(Span::styled(epss, Style::default().fg(Color::Yellow)));
+                    }
+                    Line::from(spans)
                 };
-                ListItem::new(line).style(style)
+                ListItem::new(line)
             })
             .collect();
         let results_list =
@@ -1935,18 +2459,34 @@ impl App {
             )));
         frame.render_widget(results_list, left[1]);
 
-        let log_text = if self.cve_view.logs.is_empty() {
-            if tr {
-                "[u] NVD+KEV+EPSS+Debian Güncelle   [x] Yerel DB Sil"
-            } else {
-                "[u] Update NVD+KEV+EPSS+Debian     [x] Purge Local DB"
-            }
-            .to_owned()
+        let log_lines: Vec<Line> = if self.cve_view.logs.is_empty() {
+            vec![Line::from(Span::styled(
+                if tr {
+                    "[u] NVD+KEV+EPSS+Debian Güncelle   [x] Yerel DB Sil"
+                } else {
+                    "[u] Update NVD+KEV+EPSS+Debian     [x] Purge Local DB"
+                },
+                Style::default().fg(Color::DarkGray),
+            ))]
         } else {
             let start = self.cve_view.logs.len().saturating_sub(5);
-            self.cve_view.logs[start..].join("\n")
+            self.cve_view.logs[start..]
+                .iter()
+                .map(|s| {
+                    let color = if s.starts_with("[ ok ]") {
+                        Color::Green
+                    } else if s.starts_with("[down]") || s.starts_with("[idx ]") {
+                        Color::Yellow
+                    } else if s.starts_with("[err ]") {
+                        Color::Red
+                    } else {
+                        Color::DarkGray
+                    };
+                    Line::from(Span::styled(s.as_str(), Style::default().fg(color)))
+                })
+                .collect()
         };
-        let log_box = Paragraph::new(log_text)
+        let log_box = Paragraph::new(log_lines)
             .block(Block::default().borders(Borders::ALL).title(if tr {
                 " Güncelleme Günlüğü "
             } else {
@@ -1991,38 +2531,100 @@ impl App {
             }));
         frame.render_widget(stats_box, right[0]);
 
-        let detail_text = if let Some(f) = self.cve_view.results.get(self.cve_view.selected) {
-            let mut s = format!(
-                "{}\n{}: {}\nCVSS: {}  EPSS: {}  KEV: {}\n{}: {}\n\n{}\n",
-                f.id,
-                if tr { "Önem" } else { "Severity" },
-                display::severity_label(f.severity, self.lang),
-                f.cvss
-                    .map(|c| format!("{c:.1}"))
-                    .unwrap_or_else(|| "-".into()),
-                f.epss
-                    .map(|e| format!("{:.1}%", e * 100.0))
-                    .unwrap_or_else(|| "-".into()),
-                if f.kev { "EVET/YES" } else { "-" },
-                if tr { "Durum" } else { "Status" },
-                display::finding_status_label(f.status, self.lang),
-                if tr { &f.summary_tr } else { &f.summary_en }
-            );
-            if let Some(bn) = &f.backport_note {
-                s.push_str(&format!("\n* {bn}\n"));
-            }
-            if let Some(r) = &f.reference {
-                s.push_str(&format!("\nRef: {r}\n"));
-            }
-            s
-        } else if let Some(msg) = &self.cve_view.status_msg {
-            msg.clone()
-        } else if tr {
-            "Arama yaparak bir CVE seçin.".into()
-        } else {
-            "Search to inspect a CVE record.".into()
-        };
-        let detail_box = Paragraph::new(detail_text)
+        let detail_lines: Vec<Line<'static>> =
+            if let Some(f) = self.cve_view.results.get(self.cve_view.selected) {
+                let mut dl = vec![
+                    Line::from(vec![
+                        Span::styled(
+                            f.id.clone(),
+                            Style::default()
+                                .fg(Color::White)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::raw("  "),
+                        Span::styled(
+                            format!("[{}]", display::severity_label(f.severity, self.lang)),
+                            Style::default()
+                                .fg(severity_color(f.severity))
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        if f.kev {
+                            Span::styled(
+                                " [KEV]",
+                                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                            )
+                        } else {
+                            Span::raw("")
+                        },
+                    ]),
+                    Line::from(vec![
+                        Span::styled("CVSS: ", Style::default().fg(Color::DarkGray)),
+                        Span::raw(
+                            f.cvss
+                                .map(|c| format!("{c:.1}"))
+                                .unwrap_or_else(|| "-".into()),
+                        ),
+                        Span::raw("   "),
+                        Span::styled("EPSS: ", Style::default().fg(Color::DarkGray)),
+                        Span::styled(
+                            f.epss
+                                .map(|e| format!("{:.1}%", e * 100.0))
+                                .unwrap_or_else(|| "-".into()),
+                            Style::default().fg(Color::Yellow),
+                        ),
+                        Span::raw("   "),
+                        Span::styled(
+                            format!("{}: ", if tr { "Durum" } else { "Status" }),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::styled(
+                            display::finding_status_label(f.status, self.lang),
+                            Style::default().fg(if f.status == FindingStatus::NotAffected {
+                                Color::Green
+                            } else {
+                                Color::Cyan
+                            }),
+                        ),
+                    ]),
+                    Line::from(""),
+                    Line::from(if tr {
+                        f.summary_tr.clone()
+                    } else {
+                        f.summary_en.clone()
+                    }),
+                ];
+                if let Some(bn) = &f.backport_note {
+                    dl.push(Line::from(""));
+                    dl.push(Line::from(Span::styled(
+                        format!("* {bn}"),
+                        Style::default().fg(if f.status == FindingStatus::NotAffected {
+                            Color::Green
+                        } else {
+                            Color::Yellow
+                        }),
+                    )));
+                }
+                if let Some(r) = &f.reference {
+                    dl.push(Line::from(""));
+                    dl.push(Line::from(Span::styled(
+                        format!("Ref: {r}"),
+                        Style::default().fg(Color::Cyan),
+                    )));
+                }
+                dl
+            } else if let Some(msg) = &self.cve_view.status_msg {
+                vec![Line::from(msg.clone())]
+            } else {
+                vec![Line::from(Span::styled(
+                    if tr {
+                        "Arama yaparak bir CVE seçin."
+                    } else {
+                        "Search to inspect a CVE record."
+                    },
+                    Style::default().fg(Color::DarkGray),
+                ))]
+            };
+        let detail_box = Paragraph::new(detail_lines)
             .block(Block::default().borders(Borders::ALL).title(if tr {
                 " CVE Detayı "
             } else {
@@ -2036,17 +2638,130 @@ impl App {
         let tr = self.lang.is_tr();
         let popup = centered_rect(78, 70, area);
         frame.render_widget(Clear, popup);
-        let body = match &self.history.diff_result {
-            Some(d) => display::render_scan_diff(d, self.lang),
-            None => {
-                if tr {
-                    "Karşılaştırma sonucu yok.".into()
+        let lines: Vec<Line<'static>> = match &self.history.diff_result {
+            Some(d) => {
+                let mut dl = vec![Line::from(Span::styled(
+                    format!("{}  →  {}", d.old_scan_id, d.new_scan_id),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ))];
+                dl.push(Line::from(""));
+                if !d.has_changes {
+                    dl.push(Line::from(Span::styled(
+                        if tr {
+                            "● İki tarama arasında fark bulunamadı."
+                        } else {
+                            "● No differences found between the two scans."
+                        },
+                        Style::default().fg(Color::Green),
+                    )));
                 } else {
-                    "No diff result available.".into()
+                    if !d.added_ports.is_empty() || !d.removed_ports.is_empty() {
+                        dl.push(Line::from(Span::styled(
+                            if tr { "TCP Portları:" } else { "TCP Ports:" },
+                            Style::default().add_modifier(Modifier::BOLD),
+                        )));
+                        for p in &d.added_ports {
+                            dl.push(Line::from(Span::styled(
+                                format!("  + {p}"),
+                                Style::default().fg(Color::Green),
+                            )));
+                        }
+                        for p in &d.removed_ports {
+                            dl.push(Line::from(Span::styled(
+                                format!("  - {p}"),
+                                Style::default().fg(Color::Red),
+                            )));
+                        }
+                        dl.push(Line::from(""));
+                    }
+                    if !d.added_services.is_empty()
+                        || !d.removed_services.is_empty()
+                        || !d.changed_services.is_empty()
+                    {
+                        dl.push(Line::from(Span::styled(
+                            if tr { "Servisler:" } else { "Services:" },
+                            Style::default().add_modifier(Modifier::BOLD),
+                        )));
+                        for s in &d.added_services {
+                            dl.push(Line::from(Span::styled(
+                                format!("  + {} -> {} [{}]", s.target, s.service, s.method),
+                                Style::default().fg(Color::Green),
+                            )));
+                        }
+                        for c in &d.changed_services {
+                            dl.push(Line::from(Span::styled(
+                                format!(
+                                    "  ~ {} : {} => {}",
+                                    c.target, c.old_service, c.new_service
+                                ),
+                                Style::default().fg(Color::Yellow),
+                            )));
+                        }
+                        for s in &d.removed_services {
+                            dl.push(Line::from(Span::styled(
+                                format!("  - {} -> {} [{}]", s.target, s.service, s.method),
+                                Style::default().fg(Color::Red),
+                            )));
+                        }
+                        dl.push(Line::from(""));
+                    }
+                    if !d.added_directories.is_empty() || !d.removed_directories.is_empty() {
+                        dl.push(Line::from(Span::styled(
+                            if tr {
+                                "Dizin Adayları:"
+                            } else {
+                                "Directories:"
+                            },
+                            Style::default().add_modifier(Modifier::BOLD),
+                        )));
+                        for u in &d.added_directories {
+                            dl.push(Line::from(Span::styled(
+                                format!("  + {u}"),
+                                Style::default().fg(Color::Green),
+                            )));
+                        }
+                        for u in &d.removed_directories {
+                            dl.push(Line::from(Span::styled(
+                                format!("  - {u}"),
+                                Style::default().fg(Color::Red),
+                            )));
+                        }
+                        dl.push(Line::from(""));
+                    }
+                    if !d.added_findings.is_empty() || !d.removed_findings.is_empty() {
+                        dl.push(Line::from(Span::styled(
+                            if tr {
+                                "CVE Adayları:"
+                            } else {
+                                "CVE Candidates:"
+                            },
+                            Style::default().add_modifier(Modifier::BOLD),
+                        )));
+                        for f in &d.added_findings {
+                            dl.push(Line::from(Span::styled(
+                                format!("  + {} ({}) @ {}", f.id, f.severity, f.target),
+                                Style::default().fg(Color::LightRed),
+                            )));
+                        }
+                        for f in &d.removed_findings {
+                            dl.push(Line::from(Span::styled(
+                                format!("  - {} ({}) @ {}", f.id, f.severity, f.target),
+                                Style::default().fg(Color::Green),
+                            )));
+                        }
+                    }
                 }
+                dl
             }
+            None => vec![Line::from(if tr {
+                "Karşılaştırma sonucu yok."
+            } else {
+                "No diff result available."
+            })],
         };
-        let p = Paragraph::new(body)
+        let p = Paragraph::new(lines)
             .block(
                 Block::default()
                     .borders(Borders::ALL)
@@ -2162,24 +2877,126 @@ q / Ctrl+C    : Quit (cancels active scan first)"
         let tr = self.lang.is_tr();
         let popup = centered_rect(70, 52, area);
         frame.render_widget(Clear, popup);
-        let body = match self.form.validate(&self.data_dir, self.lang) {
-            Ok((scope, options)) => display::render_scan_confirmation(
-                &scope,
-                options.profile,
-                options.timeout.as_secs().min(1800),
-                options.http_rate,
-                options.insecure_tls,
-                options.wordlist.as_deref(),
-                self.lang,
-            ),
-            Err(err) => err,
+        let lines: Vec<Line<'static>> = match self.form.validate(&self.data_dir, self.lang) {
+            Ok((scope, options)) => {
+                let mut ml = vec![
+                    Line::from(Span::styled(
+                        if tr {
+                            "MERGEN Tarama Onay Özeti"
+                        } else {
+                            "MERGEN Scan Confirmation"
+                        },
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(""),
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<18}: ", if tr { "Hedefler" } else { "Targets" }),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::styled(
+                            format_scope_targets(&scope),
+                            Style::default()
+                                .fg(Color::White)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<18}: ", if tr { "Profil" } else { "Profile" }),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::raw(format!("{:?}", options.profile)),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<18}: ", if tr { "Süre Bütçesi" } else { "Timeout" }),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::raw(format!("{} sn", options.timeout.as_secs().min(1800))),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<18}: ", if tr { "HTTP Hızı" } else { "HTTP Rate" }),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::raw(format!("{}/sn", options.http_rate)),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<18}: ", "TLS"),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::styled(
+                            if options.insecure_tls {
+                                if tr {
+                                    "KAPALI (--insecure-tls)"
+                                } else {
+                                    "OFF (--insecure-tls)"
+                                }
+                            } else if tr {
+                                "AÇIK"
+                            } else {
+                                "ON"
+                            },
+                            Style::default().fg(if options.insecure_tls {
+                                Color::Yellow
+                            } else {
+                                Color::Green
+                            }),
+                        ),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(
+                            format!(
+                                "{:<18}: ",
+                                if tr {
+                                    "Pasif Betikler"
+                                } else {
+                                    "Passive Scripts"
+                                }
+                            ),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::raw(if options.passive_scripts {
+                            if tr { "AÇIK" } else { "ON" }
+                        } else if tr {
+                            "KAPALI"
+                        } else {
+                            "OFF"
+                        }),
+                    ]),
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        if tr {
+                            "Kapsam dışı yönlendirme/proxy kapalıdır. Taramada internete CVE sorgusu atılmaz."
+                        } else {
+                            "Redirects/proxies are disabled. No external CVE lookups occur during scans."
+                        },
+                        Style::default().fg(Color::DarkGray),
+                    )),
+                ];
+                ml.push(Line::from(""));
+                ml.push(Line::from(Span::styled(
+                    if tr {
+                        "[Enter / E] Taramayı Başlat     [Esc / H] İptal"
+                    } else {
+                        "[Enter / Y] Start Scan          [Esc / N] Cancel"
+                    },
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                ml
+            }
+            Err(err) => vec![Line::from(Span::styled(
+                err,
+                Style::default().fg(Color::Red),
+            ))],
         };
-        let prompt = if tr {
-            "\n\n[Enter / E] Taramayı Başlat     [Esc / H] İptal"
-        } else {
-            "\n\n[Enter / Y] Start Scan          [Esc / N] Cancel"
-        };
-        let p = Paragraph::new(format!("{body}{prompt}"))
+        let p = Paragraph::new(lines)
             .block(
                 Block::default()
                     .borders(Borders::ALL)
@@ -2193,6 +3010,312 @@ q / Ctrl+C    : Quit (cancels active scan first)"
             .wrap(Wrap { trim: false });
         frame.render_widget(p, popup);
     }
+}
+
+struct PortServiceSummary {
+    address: std::net::Ipv4Addr,
+    port: u16,
+    name: Option<String>,
+    method: Option<ServiceMethod>,
+    tls: bool,
+    product: Option<String>,
+    version: Option<String>,
+    cpes: Vec<String>,
+    scripts: Vec<ScriptOutput>,
+}
+
+struct WebEntry {
+    url: String,
+    status: u16,
+    location: Option<String>,
+    classification: String,
+    security_info: Option<HttpSecurityInfo>,
+    is_dir: bool,
+}
+
+impl WebEntry {
+    fn kind_label(&self, tr: bool) -> &'static str {
+        if self.is_dir {
+            if tr { "DİZİN" } else { "DIR" }
+        } else {
+            "HTTP"
+        }
+    }
+}
+
+fn status_color(status: u16) -> Color {
+    match status {
+        200..=299 => Color::Green,
+        300..=399 => Color::Yellow,
+        401 | 403 => Color::Magenta,
+        400..=499 => Color::DarkGray,
+        _ => Color::Red,
+    }
+}
+
+fn severity_color(sev: Severity) -> Color {
+    match sev {
+        Severity::Critical => Color::Red,
+        Severity::High => Color::LightRed,
+        Severity::Medium => Color::Yellow,
+        Severity::Low => Color::Cyan,
+        Severity::Info => Color::Gray,
+    }
+}
+
+fn format_scope_targets(scope: &Scope) -> String {
+    let mut parts: Vec<String> = scope.network.iter().map(|ip| ip.to_string()).collect();
+    for w in &scope.web {
+        match w {
+            WebTarget::Url(u) | WebTarget::Hostname(u) => parts.push(u.clone()),
+        }
+    }
+    if parts.is_empty() {
+        "-".into()
+    } else if parts.len() <= 3 {
+        parts.join(", ")
+    } else {
+        format!("{}, ... (+{})", parts[..2].join(", "), parts.len() - 2)
+    }
+}
+
+fn origin_of(url: &str) -> String {
+    url::Url::parse(url)
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_else(|_| url.to_owned())
+}
+
+fn unique_port_services(rep: &Report) -> Vec<PortServiceSummary> {
+    let mut map: std::collections::BTreeMap<(std::net::Ipv4Addr, u16), PortServiceSummary> =
+        std::collections::BTreeMap::new();
+    for obs in &rep.observations {
+        match obs {
+            Observation::OpenTcpPort { address, port, .. } => {
+                map.entry((*address, port.get()))
+                    .or_insert_with(|| PortServiceSummary {
+                        address: *address,
+                        port: port.get(),
+                        name: None,
+                        method: None,
+                        tls: false,
+                        product: None,
+                        version: None,
+                        cpes: Vec::new(),
+                        scripts: Vec::new(),
+                    });
+            }
+            Observation::Service {
+                address,
+                port,
+                name,
+                method,
+                tls,
+                product,
+                version,
+                cpes,
+                scripts,
+                ..
+            } => {
+                let entry =
+                    map.entry((*address, port.get()))
+                        .or_insert_with(|| PortServiceSummary {
+                            address: *address,
+                            port: port.get(),
+                            name: None,
+                            method: None,
+                            tls: false,
+                            product: None,
+                            version: None,
+                            cpes: Vec::new(),
+                            scripts: Vec::new(),
+                        });
+                let replace = !matches!(entry.method, Some(ServiceMethod::Probed))
+                    || matches!(method, ServiceMethod::Probed);
+                if replace {
+                    entry.name = Some(name.clone());
+                    entry.method = Some(match method {
+                        ServiceMethod::Probed => ServiceMethod::Probed,
+                        ServiceMethod::Table => ServiceMethod::Table,
+                    });
+                    entry.tls = *tls;
+                    entry.product = product.clone();
+                    entry.version = version.clone();
+                    entry.cpes = cpes.clone();
+                    entry.scripts = scripts.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+    map.into_values().collect()
+}
+
+fn accessible_web_entries(rep: &Report) -> (Vec<WebEntry>, usize) {
+    let mut soft404_count = 0usize;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut entries = Vec::new();
+    for obs in &rep.observations {
+        match obs {
+            Observation::HttpResponse {
+                url,
+                status,
+                location,
+                classification,
+                security_info,
+                ..
+            } => {
+                if display::is_soft404_probe_url(url) {
+                    soft404_count += 1;
+                    continue;
+                }
+                if seen.insert((url.clone(), *status, false)) {
+                    entries.push(WebEntry {
+                        url: url.clone(),
+                        status: *status,
+                        location: location.clone(),
+                        classification: classification.clone(),
+                        security_info: security_info.clone(),
+                        is_dir: false,
+                    });
+                }
+            }
+            Observation::DirectoryCandidate { url, status, .. }
+                if seen.insert((url.clone(), *status, true)) =>
+            {
+                entries.push(WebEntry {
+                    url: url.clone(),
+                    status: *status,
+                    location: None,
+                    classification: String::new(),
+                    security_info: None,
+                    is_dir: true,
+                });
+            }
+            _ => {}
+        }
+    }
+    entries.sort_by_key(|e| {
+        let rank = match e.status {
+            200..=299 => 0,
+            300..=399 => 1,
+            401 | 403 => 2,
+            400..=499 => 3,
+            _ => 4,
+        };
+        (rank, e.url.clone())
+    });
+    (entries, soft404_count)
+}
+
+fn render_port_service_line(ps: &PortServiceSummary, tr: bool, verbose: bool) -> Line<'static> {
+    let mut spans = vec![
+        Span::raw("  "),
+        Span::styled(
+            if tr { "● AÇIK" } else { "● OPEN" },
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            format!("{}:{}", ps.address, ps.port),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if let Some(name) = &ps.name {
+        spans.push(Span::raw(" → "));
+        spans.push(Span::styled(
+            name.clone(),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+        let detail = match (ps.product.as_deref(), ps.version.as_deref()) {
+            (Some(p), Some(v)) => format!(" ({p} {v})"),
+            (Some(p), None) => format!(" ({p})"),
+            (None, Some(v)) => format!(" ({v})"),
+            (None, None) => String::new(),
+        };
+        if !detail.is_empty() {
+            spans.push(Span::styled(detail, Style::default().fg(Color::Gray)));
+        }
+        if ps.tls {
+            spans.push(Span::styled(
+                " [TLS]",
+                Style::default()
+                    .fg(Color::Magenta)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        if let Some(method) = &ps.method {
+            let (label, color) = match (method, tr, verbose) {
+                (ServiceMethod::Probed, true, true) => (" [aktif prob (probed)]", Color::Green),
+                (ServiceMethod::Probed, false, true) => (" [probed]", Color::Green),
+                (ServiceMethod::Probed, _, false) => (" [probed]", Color::Green),
+                (ServiceMethod::Table, true, true) => (" [tablo tahmini (table)]", Color::DarkGray),
+                (ServiceMethod::Table, _, _) => (" [table]", Color::DarkGray),
+            };
+            spans.push(Span::styled(label, Style::default().fg(color)));
+        }
+    }
+    Line::from(spans)
+}
+
+fn render_cve_compact_line(f: &Finding, lang: Lang) -> Line<'static> {
+    let patched = f.status == FindingStatus::NotAffected;
+    let sev_text = if patched {
+        if lang.is_tr() {
+            "[YAMALI]".to_owned()
+        } else {
+            "[PATCHED]".to_owned()
+        }
+    } else {
+        format!("[{}]", display::severity_label(f.severity, lang))
+    };
+    let sev_col = if patched {
+        Color::Green
+    } else {
+        severity_color(f.severity)
+    };
+    let mut spans = vec![
+        Span::raw("  "),
+        Span::styled(
+            sev_text,
+            Style::default().fg(sev_col).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(
+            f.id.clone(),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if f.kev {
+        spans.push(Span::styled(
+            " [KEV]",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(cvss) = f.cvss {
+        spans.push(Span::styled(
+            format!(" CVSS {cvss:.1}"),
+            Style::default().fg(Color::Gray),
+        ));
+    }
+    if let Some(epss) = f.epss {
+        spans.push(Span::styled(
+            format!(" EPSS {:.1}%", epss * 100.0),
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+    spans.push(Span::styled(
+        format!("  {} ({})", f.target, f.service),
+        Style::default().fg(Color::DarkGray),
+    ));
+    Line::from(spans)
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {

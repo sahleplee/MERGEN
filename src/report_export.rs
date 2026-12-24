@@ -46,28 +46,51 @@ fn escape_md(raw: &str) -> String {
 }
 
 fn counts(report: &Report) -> (usize, usize, usize, usize, usize, usize) {
-    let mut ports = 0;
+    let mut unique_ports = std::collections::BTreeSet::new();
     let mut probed = 0;
     let mut table = 0;
     let mut http = 0;
     let mut dirs = 0;
     for obs in &report.observations {
         match obs {
-            Observation::OpenTcpPort { .. } => ports += 1,
+            Observation::OpenTcpPort { address, port, .. } => {
+                unique_ports.insert((*address, port.get()));
+            }
             Observation::Service {
+                address,
+                port,
                 method: ServiceMethod::Probed,
                 ..
-            } => probed += 1,
+            } => {
+                unique_ports.insert((*address, port.get()));
+                probed += 1;
+            }
             Observation::Service {
+                address,
+                port,
                 method: ServiceMethod::Table,
                 ..
-            } => table += 1,
-            Observation::HttpResponse { .. } => http += 1,
+            } => {
+                unique_ports.insert((*address, port.get()));
+                table += 1;
+            }
+            Observation::HttpResponse { url, .. } => {
+                if !display::is_soft404_probe_url(url) {
+                    http += 1;
+                }
+            }
             Observation::DirectoryCandidate { .. } => dirs += 1,
             Observation::DnsResolution { .. } => {}
         }
     }
-    (ports, probed, table, http, dirs, report.findings.len())
+    (
+        unique_ports.len(),
+        probed,
+        table,
+        http,
+        dirs,
+        report.findings.len(),
+    )
 }
 
 pub fn render_markdown(report: &Report, lang: Lang) -> String {
@@ -258,10 +281,21 @@ pub fn render_markdown(report: &Report, lang: Lang) -> String {
     )
     .ok();
     writeln!(out).ok();
+    let mut md_soft404 = 0usize;
     let https: Vec<_> = report
         .observations
         .iter()
-        .filter(|o| matches!(o, Observation::HttpResponse { .. }))
+        .filter(|o| match o {
+            Observation::HttpResponse { url, .. } => {
+                if display::is_soft404_probe_url(url) {
+                    md_soft404 += 1;
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        })
         .collect();
     if https.is_empty() {
         writeln!(
@@ -332,6 +366,18 @@ pub fn render_markdown(report: &Report, lang: Lang) -> String {
                 .ok();
             }
         }
+    }
+    if md_soft404 > 0 {
+        writeln!(
+            out,
+            "\n_{}_",
+            if tr {
+                format!("Soft-404 kalibrasyonu: {md_soft404} dahili kontrol tamamlandı.")
+            } else {
+                format!("Soft-404 calibration: {md_soft404} internal probe(s) completed.")
+            }
+        )
+        .ok();
     }
     writeln!(out).ok();
 
@@ -688,10 +734,21 @@ code{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.82re
         }
     )
     .ok();
+    let mut html_soft404 = 0usize;
     let https: Vec<_> = report
         .observations
         .iter()
-        .filter(|o| matches!(o, Observation::HttpResponse { .. }))
+        .filter(|o| match o {
+            Observation::HttpResponse { url, .. } => {
+                if display::is_soft404_probe_url(url) {
+                    html_soft404 += 1;
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        })
         .collect();
     if https.is_empty() {
         writeln!(
@@ -751,6 +808,18 @@ code{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.82re
             }
         }
         writeln!(out, "</tbody></table>").ok();
+    }
+    if html_soft404 > 0 {
+        writeln!(
+            out,
+            "<p class=\"muted\">{}</p>",
+            if tr {
+                format!("Soft-404 kalibrasyonu: {html_soft404} dahili kontrol tamamlandı.")
+            } else {
+                format!("Soft-404 calibration: {html_soft404} internal probe(s) completed.")
+            }
+        )
+        .ok();
     }
 
     // Directories
