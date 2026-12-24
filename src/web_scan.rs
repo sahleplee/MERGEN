@@ -752,11 +752,15 @@ impl WebRun<'_> {
             evidence,
             observation: None,
         };
-        match fs::read(self.path.join(format!("{label}.stderr")))
-            .ok()
-            .and_then(|bytes| web::parse_headers(&bytes).ok())
+        let header_bytes = fs::read(self.path.join(format!("{label}.stderr"))).ok();
+        match header_bytes
+            .as_deref()
+            .and_then(|bytes| web::parse_headers(bytes).ok())
         {
             Some((status, location)) => {
+                let security_info = header_bytes
+                    .as_deref()
+                    .and_then(|bytes| web::analyze_http_headers(bytes, url.scheme() == "https"));
                 checked.status = Some(status);
                 checked.hash = if code == 0 {
                     retained_hash(&self.path.join(format!("{label}.stdout")))
@@ -773,6 +777,7 @@ impl WebRun<'_> {
                     body_complete: code == 0,
                     classification: "unclassified".into(),
                     reference_evidence_ids: vec![],
+                    security_info,
                     evidence_id: checked.evidence.clone(),
                 });
             }

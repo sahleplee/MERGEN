@@ -1,11 +1,13 @@
 use crate::{
     cve::{CatalogStatus, ImportSummary, UpdatePlan, UpdateSummary},
     cve_db::PurgeSummary,
+    diff::ScanDiff,
     doctor::DoctorReport,
     model::{
         Finding, FindingStatus, Limits, Observation, Profile, Report, Scan, ScanStatus,
         ServiceMethod, Severity, TaskStatus,
     },
+    presets::Preset,
     scope::{Scope, WebTarget},
     setup::{PackageChange, SetupPlan},
 };
@@ -1198,6 +1200,7 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
                 tls,
                 product,
                 version,
+                scripts,
                 ..
             } => Some((
                 *address,
@@ -1207,6 +1210,7 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
                 *tls,
                 product.as_deref(),
                 version.as_deref(),
+                scripts.as_slice(),
             )),
             _ => None,
         })
@@ -1231,7 +1235,7 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
             )
             .ok();
         }
-        for (addr, port, name, method, tls, product, version) in services {
+        for (addr, port, name, method, tls, product, version, scripts) in services {
             let method_str = match (method, tr) {
                 (ServiceMethod::Probed, true) => "aktif prob (probed)",
                 (ServiceMethod::Table, true) => "port tablosu tahmini (table)",
@@ -1250,6 +1254,9 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
                 "  - {addr}:{port} -> {name}{detail}{tls_note} [{method_str}]"
             )
             .ok();
+            for s in scripts {
+                writeln!(out, "      [script:{}] {}", s.id, truncate(&s.output, 160)).ok();
+            }
         }
     }
 
@@ -1292,12 +1299,14 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
                 status,
                 location,
                 classification,
+                security_info,
                 ..
             } => Some((
                 url.as_str(),
                 *status,
                 location.as_deref(),
                 classification.as_str(),
+                security_info.as_ref(),
             )),
             _ => None,
         })
@@ -1314,7 +1323,7 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
             }
         )
         .ok();
-        for (url, status, location, class) in http_records {
+        for (url, status, location, class, sec) in http_records {
             let mut line = format!(
                 "  - [{status}] {url} ({})",
                 classification_label(class, lang)
@@ -1332,6 +1341,33 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
                 .ok();
             }
             writeln!(out, "{line}").ok();
+            if let Some(info) = sec {
+                if !info.technologies.is_empty() {
+                    writeln!(
+                        out,
+                        "      {}: {}",
+                        if tr { "Teknoloji" } else { "Tech" },
+                        info.technologies.join(", ")
+                    )
+                    .ok();
+                }
+                if !info.missing_headers.is_empty() {
+                    writeln!(
+                        out,
+                        "      {}: {}",
+                        if tr {
+                            "Eksik başlık"
+                        } else {
+                            "Missing headers"
+                        },
+                        info.missing_headers.join(", ")
+                    )
+                    .ok();
+                }
+                for c in &info.cookie_issues {
+                    writeln!(out, "      {}: {c}", if tr { "Çerez" } else { "Cookie" }).ok();
+                }
+            }
         }
     }
 
@@ -1542,15 +1578,21 @@ pub fn format_finding_line(f: &Finding, lang: Lang) -> String {
     };
     let kev = if f.kev { " [KEV]" } else { "" };
     let cvss = f.cvss.map(|c| format!(" CVSS {c:.1}")).unwrap_or_default();
+    let epss = f
+        .epss
+        .map(|e| format!(" EPSS {:.1}%", e * 100.0))
+        .unwrap_or_default();
     let summary = if tr { &f.summary_tr } else { &f.summary_en };
-    let backport = if f.backport_possible {
+    let backport = if let Some(note) = &f.backport_note {
+        format!("\n      * {note}")
+    } else if f.backport_possible {
         if tr {
-            "\n      ! Dağıtım backport yaması olabilir; yalnız sürüm numarasına güvenmeyin."
+            "\n      ! Dağıtım backport yaması olabilir; yalnız sürüm numarasına güvenmeyin.".into()
         } else {
-            "\n      ! Distro backport patch may apply; do not rely on version string alone."
+            "\n      ! Distro backport patch may apply; do not rely on version string alone.".into()
         }
     } else {
-        ""
+        String::new()
     };
     let cpe = f
         .matched_cpe
@@ -1558,7 +1600,7 @@ pub fn format_finding_line(f: &Finding, lang: Lang) -> String {
         .map(|c| format!(" | {c}"))
         .unwrap_or_default();
     format!(
-        "  - {sev_colored} {}{kev}{cvss} | {} ({}){cpe}\n      {} [{}]{backport}",
+        "  - {sev_colored} {}{kev}{cvss}{epss} | {} ({}){cpe}\n      {} [{}]{backport}",
         f.id,
         f.target,
         f.service,
@@ -1611,6 +1653,8 @@ pub fn render_cve_status(status: &CatalogStatus, lang: Lang) -> String {
             status.kev_path.display()
         )
         .ok();
+        writeln!(out, "EPSS skorları     : {} kayıt", status.epss_count).ok();
+        writeln!(out, "Debian Tracker    : {} kayıt", status.debian_fix_count).ok();
         writeln!(
             out,
             "Etkin toplam      : {} benzersiz CVE",
@@ -1621,10 +1665,15 @@ pub fn render_cve_status(status: &CatalogStatus, lang: Lang) -> String {
         writeln!(out, "Not: Taramalar sırasında internete çıkılmaz.").ok();
         writeln!(
             out,
-            "     Güncellemek/kurmak için: mergen cve update [--since YIL | --full | --source kev]"
+            "     Güncellemek/kurmak için: mergen cve update [--since YIL | --full | --source kev|epss|debian]"
         )
         .ok();
-        if status.nvd_db_exists || status.kev_entries > 0 || status.local_catalog_entries > 0 {
+        if status.nvd_db_exists
+            || status.kev_entries > 0
+            || status.local_catalog_entries > 0
+            || status.epss_count > 0
+            || status.debian_fix_count > 0
+        {
             writeln!(out, "     Diskten kaldırmak için : mergen cve purge").ok();
         }
     } else {
@@ -1667,6 +1716,13 @@ pub fn render_cve_status(status: &CatalogStatus, lang: Lang) -> String {
             status.kev_path.display()
         )
         .ok();
+        writeln!(out, "EPSS scores       : {} entries", status.epss_count).ok();
+        writeln!(
+            out,
+            "Debian Tracker    : {} entries",
+            status.debian_fix_count
+        )
+        .ok();
         writeln!(
             out,
             "Effective total   : {} unique CVEs",
@@ -1677,10 +1733,15 @@ pub fn render_cve_status(status: &CatalogStatus, lang: Lang) -> String {
         writeln!(out, "Note: Scans never query the network.").ok();
         writeln!(
             out,
-            "      Install/update: mergen cve update [--since YEAR | --full | --source kev]"
+            "      Install/update: mergen cve update [--since YEAR | --full | --source kev|epss|debian]"
         )
         .ok();
-        if status.nvd_db_exists || status.kev_entries > 0 || status.local_catalog_entries > 0 {
+        if status.nvd_db_exists
+            || status.kev_entries > 0
+            || status.local_catalog_entries > 0
+            || status.epss_count > 0
+            || status.debian_fix_count > 0
+        {
             writeln!(out, "      Remove DB     : mergen cve purge").ok();
         }
     }
@@ -1713,6 +1774,12 @@ pub fn render_cve_update_plan(plan: &UpdatePlan, lang: Lang) -> String {
             writeln!(out, "CISA KEV kaynağı  : {}", plan.kev_url).ok();
             writeln!(out, "KEV hedef         : {}", plan.kev_path.display()).ok();
         }
+        if plan.include_epss {
+            writeln!(out, "EPSS kaynağı      : {}", plan.epss_url).ok();
+        }
+        if plan.include_debian {
+            writeln!(out, "Debian kaynağı    : {}", plan.debian_url).ok();
+        }
         writeln!(
             out,
             "Not               : Değişmeyen akışlar SHA-256 kontrolüyle atlanır; geçici .gz dosyaları otomatik silinir."
@@ -1740,6 +1807,12 @@ pub fn render_cve_update_plan(plan: &UpdatePlan, lang: Lang) -> String {
         if plan.include_kev {
             writeln!(out, "CISA KEV source   : {}", plan.kev_url).ok();
             writeln!(out, "KEV target        : {}", plan.kev_path.display()).ok();
+        }
+        if plan.include_epss {
+            writeln!(out, "EPSS source       : {}", plan.epss_url).ok();
+        }
+        if plan.include_debian {
+            writeln!(out, "Debian source     : {}", plan.debian_url).ok();
         }
         writeln!(
             out,
@@ -1776,6 +1849,12 @@ pub fn render_cve_update_summary(summary: &UpdateSummary, lang: Lang) -> String 
             )
             .ok();
         }
+        if let Some(epss) = summary.epss_entries {
+            writeln!(out, "  - EPSS                     {epss} skor").ok();
+        }
+        if let Some(deb) = summary.debian_fix_entries {
+            writeln!(out, "  - Debian Tracker           {deb} kayıt").ok();
+        }
         writeln!(
             out,
             "  SQLite DB : {} CVE, {} CPE aralığı, {:.1} MiB ({})",
@@ -1807,6 +1886,12 @@ pub fn render_cve_update_summary(summary: &UpdateSummary, lang: Lang) -> String 
             )
             .ok();
         }
+        if let Some(epss) = summary.epss_entries {
+            writeln!(out, "  - EPSS                     {epss} scores").ok();
+        }
+        if let Some(deb) = summary.debian_fix_entries {
+            writeln!(out, "  - Debian Tracker           {deb} entries").ok();
+        }
         writeln!(
             out,
             "  SQLite DB : {} CVEs, {} CPE ranges, {:.1} MiB ({})",
@@ -1814,6 +1899,205 @@ pub fn render_cve_update_summary(summary: &UpdateSummary, lang: Lang) -> String 
             summary.db_range_count,
             db_mb,
             summary.db_path.display()
+        )
+        .ok();
+    }
+    out
+}
+
+pub fn render_scan_diff(d: &ScanDiff, lang: Lang) -> String {
+    let mut out = String::new();
+    let tr = lang.is_tr();
+    writeln!(
+        out,
+        "{}",
+        style_title(&if tr {
+            format!("Tarama Fark Raporu: {} -> {}", d.old_scan_id, d.new_scan_id)
+        } else {
+            format!("Scan Diff Report: {} -> {}", d.old_scan_id, d.new_scan_id)
+        })
+    )
+    .ok();
+    writeln!(
+        out,
+        "{}",
+        style_dim("========================================")
+    )
+    .ok();
+    if !d.has_changes {
+        writeln!(
+            out,
+            "{}",
+            if tr {
+                "İki tarama arasında fark bulunamadı."
+            } else {
+                "No differences found between the two scans."
+            }
+        )
+        .ok();
+        return out;
+    }
+    if !d.added_ports.is_empty() || !d.removed_ports.is_empty() {
+        writeln!(out, "\n{}:", if tr { "TCP Portları" } else { "TCP Ports" }).ok();
+        for p in &d.added_ports {
+            writeln!(out, "  {} {p}", style_ok("+")).ok();
+        }
+        for p in &d.removed_ports {
+            writeln!(out, "  {} {p}", style_err("-")).ok();
+        }
+    }
+    if !d.added_services.is_empty()
+        || !d.removed_services.is_empty()
+        || !d.changed_services.is_empty()
+    {
+        writeln!(out, "\n{}:", if tr { "Servisler" } else { "Services" }).ok();
+        for s in &d.added_services {
+            writeln!(
+                out,
+                "  {} {} -> {} [{}]",
+                style_ok("+"),
+                s.target,
+                s.service,
+                s.method
+            )
+            .ok();
+        }
+        for c in &d.changed_services {
+            writeln!(
+                out,
+                "  {} {} : {} => {}",
+                style_warn("~"),
+                c.target,
+                c.old_service,
+                c.new_service
+            )
+            .ok();
+        }
+        for s in &d.removed_services {
+            writeln!(
+                out,
+                "  {} {} -> {} [{}]",
+                style_err("-"),
+                s.target,
+                s.service,
+                s.method
+            )
+            .ok();
+        }
+    }
+    if !d.added_directories.is_empty() || !d.removed_directories.is_empty() {
+        writeln!(
+            out,
+            "\n{}:",
+            if tr {
+                "Dizin Adayları"
+            } else {
+                "Directory Candidates"
+            }
+        )
+        .ok();
+        for u in &d.added_directories {
+            writeln!(out, "  {} {u}", style_ok("+")).ok();
+        }
+        for u in &d.removed_directories {
+            writeln!(out, "  {} {u}", style_err("-")).ok();
+        }
+    }
+    if !d.added_findings.is_empty() || !d.removed_findings.is_empty() {
+        writeln!(
+            out,
+            "\n{}:",
+            if tr {
+                "CVE Adayları"
+            } else {
+                "CVE Candidates"
+            }
+        )
+        .ok();
+        for f in &d.added_findings {
+            let kev = if f.kev { " [KEV]" } else { "" };
+            writeln!(
+                out,
+                "  {} {}{kev} ({}) @ {} [{}]",
+                style_err("+"),
+                f.id,
+                f.severity,
+                f.target,
+                f.service
+            )
+            .ok();
+        }
+        for f in &d.removed_findings {
+            writeln!(
+                out,
+                "  {} {} ({}) @ {} [{}]",
+                style_ok("-"),
+                f.id,
+                f.severity,
+                f.target,
+                f.service
+            )
+            .ok();
+        }
+    }
+    out
+}
+
+pub fn render_presets_list(list: &[Preset], lang: Lang) -> String {
+    let mut out = String::new();
+    let tr = lang.is_tr();
+    if list.is_empty() {
+        writeln!(
+            out,
+            "{}",
+            if tr {
+                "Kayıtlı tarama şablonu yok. Eklemek için: mergen presets save <ad> <hedef>"
+            } else {
+                "No saved presets. Add one with: mergen presets save <name> <target>"
+            }
+        )
+        .ok();
+        return out;
+    }
+    writeln!(
+        out,
+        "{}",
+        style_title(if tr {
+            "Kayıtlı Tarama Şablonları"
+        } else {
+            "Saved Scan Presets"
+        })
+    )
+    .ok();
+    for p in list {
+        let mut flags = Vec::new();
+        if p.insecure_tls {
+            flags.push("insecure-tls");
+        }
+        if p.passive_scripts {
+            flags.push("passive-scripts");
+        }
+        let flag_str = if flags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", flags.join(", "))
+        };
+        let ports_str = if p.ports.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " ports={}",
+                p.ports
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        writeln!(
+            out,
+            "  - {:<18} {:?}  {}{ports_str}{flag_str}",
+            p.name, p.profile, p.target
         )
         .ok();
     }

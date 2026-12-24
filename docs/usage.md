@@ -23,28 +23,37 @@ Parametre vermeden doğrudan `mergen` (veya `mergen tui`) çalıştırıldığı
 ./bin/mergen --lang en tui
 ```
 
-Sekmeler: `1: Yeni Tarama` (canlı kapsam doğrulamalı form + onay penceresi), `2: Canlı Akış` (görev durumu, süre ve iptal `[c]`), `3: Geçmiş` (`Özet`, `Port & Servis`, `HTTP & Dizin`, `CVE Adayları`, `Görev & Kanıt` alt sekmeleri ve `[e]` ile JSON dışa aktarma), `4: Sistem` (`doctor` envanteri). `l` tuşu anlık TR/EN dil değiştirir, `?` kısayol yardımını açar, `q` çıkar.
+Sekmeler:
+- `1: Yeni Tarama`: canlı kapsam doğrulamalı form, pasif Nmap betiği seçeneği, `[p]` kayıtlı şablon yükleme, `[w]` şablon kaydetme ve `[s]` onay/başlat.
+- `2: Canlı Akış`: görev durumu, süre ve iptal `[c]`.
+- `3: Geçmiş`: `Özet`, `Port & Servis` (pasif betikler dahil), `HTTP & Dizin` (güvenlik başlıkları, teknoloji, çerez uyarıları), `CVE Adayları` (EPSS %, backport notu), `Görev & Kanıt` alt sekmeleri; `[e]` JSON, `[h]` HTML, `[m]` Markdown dışa aktarma, `[n]` seçili taramayı forma yükleme, `[b]`/`[d]` iki tarama fark analizi.
+- `4: Sistem`: `doctor` envanteri ve CVE DB özeti.
+- `5: CVE`: gömülü + yerel SQLite veritabanında canlı arama (`/` veya `Enter`), detay kartı, `[u]` NVD/KEV/EPSS/Debian güncelleme ve `[x]` yerel DB temizleme.
+
+`l` tuşu anlık TR/EN dil değiştirir, `?` kısayol yardımını açar, `q` çıkar.
 
 Standart CLI çıktıları yalnızca etkileşimli terminalde (TTY) ve `NO_COLOR` tanımlı değilken ANSI renklendirmesi kullanır.
 
-## 1.6. Çevrimdışı CVE aday eşleştirme ve isteğe bağlı NVD SQLite DB
+## 1.6. Çevrimdışı CVE aday eşleştirme, EPSS ve Debian backport doğrulaması
 
-Repo ve binary boyutunu küçük tutmak için gömülü [cve-catalog.json](../config/cve-catalog.json) yalnızca 37 seçilmiş başlangıç kaydı içerir. Nmap aktif probla (`probed`) sürüm veya CPE bulduğunda, tarama **internete çıkmadan** gömülü katalog ve (kuruluysa) yerel SQLite NVD veritabanı (`cve.sqlite3`) ile eşleştirme yapar. Port tablosu tahminleri (`table`) asla CVE üretmez; tüm eşleşmeler `needs_verification` veya `potential` (kesin değil) olarak işaretlenir ve dağıtım backport uyarısı taşır. Hedef başına rapor en fazla 50 adayla sınırlandırılır.
+Repo ve binary boyutunu küçük tutmak için gömülü [cve-catalog.json](../config/cve-catalog.json) yalnızca 37 seçilmiş başlangıç kaydı içerir. Nmap aktif probla (`probed`) sürüm veya CPE bulduğunda, tarama **internete çıkmadan** gömülü katalog ve (kuruluysa) yerel SQLite veritabanı (`cve.sqlite3`) ile eşleştirme yapar. Port tablosu tahminleri (`table`) asla CVE üretmez; tüm eşleşmeler `needs_verification` veya `potential` (kesin değil) olarak işaretlenir ve hedef başına en fazla 50 adayla sınırlandırılır.
 
-İsteğe bağlı olarak resmi **NVD JSON 2.0** yıllık akışlarını ve **CISA KEV** listesini kendi bilgisayarınıza kurabilir, artımlı (SHA-256 doğrulamalı) güncelleyebilir veya istediğiniz an silebilirsiniz:
+İsteğe bağlı olarak resmi **NVD JSON 2.0**, **CISA KEV**, **EPSS** (sömürülme olasılığı skoru) ve **Debian Security Tracker** (backport yaması doğrulaması) verilerini kendi bilgisayarınıza kurabilir, güncelleyebilir veya istediğiniz an silebilirsiniz:
 
 ```sh
 ./bin/mergen cve status
 ./bin/mergen cve update --dry-run
-./bin/mergen cve update                    # son 5 yıl NVD 2.0 + modified/recent + CISA KEV
-./bin/mergen cve update --since 2020       # 2020'den bugüne + modified/recent + CISA KEV
+./bin/mergen cve update                    # son 5 yıl NVD 2.0 + modified/recent + KEV + EPSS + Debian
+./bin/mergen cve update --since 2020       # 2020'den bugüne + KEV + EPSS + Debian
 ./bin/mergen cve update --full             # 2002'den bugüne tüm NVD yıllık akışları
 ./bin/mergen cve update --source kev       # yalnız CISA KEV
+./bin/mergen cve update --source epss      # yalnız EPSS skorları
+./bin/mergen cve update --source debian    # yalnız Debian Security Tracker
 ./bin/mergen cve lookup openssh 8.2p1
 ./bin/mergen cve lookup openssh --limit 10
 ./bin/mergen cve lookup cpe:/a:apache:http_server:2.4.49
 ./bin/mergen cve lookup CVE-2023-38408
-./bin/mergen cve import nvdcve-2.0-2026.json.gz   # .json, .json.gz, CISA KEV veya MERGEN kataloğu
+./bin/mergen cve import nvdcve-2.0-2026.json.gz   # .json, .json.gz, .csv, .csv.gz, KEV veya Debian JSON
 ./bin/mergen cve purge                     # yerel NVD SQLite DB ve ek dosyaları diskten siler
 ```
 
@@ -96,21 +105,31 @@ Eksik paketleri incelemek ve onaylı olarak kurmak için:
 - `--wordlist <path>`: yalnız `standard` için yerel, en çok 1 MiB UTF-8 göreli yol listesi.
 - `--http-rate 1..=5`: native HTTP ve Feroxbuster kelime hızı (varsayılan `5`). Her Ferox görevi normal başlangıç GET'ine ek 2 kullanıcı onaylı kontrol GET'i yapabilir.
 - `--task-timeout 1..=1800`: bütçe üst sınırlarını saniye cinsinden daraltır.
+- `--passive-scripts`: yalnız pasif Nmap betiklerini (`http-title,ssl-cert,ssh2-enum-algos`) ekler.
+- `--preset <name>`: `mergen presets save` ile kaydedilen tarama şablonunu uygular.
+- `--resume <scan-id>`: kısmi/yarıda kalan çok hedefli taramada tamamlanan hedefleri atlayıp kalanlardan devam eder.
 - `--data-dir <path>`: özel geçmiş dizini. Varsayılan `XDG_DATA_HOME/mergen`, yoksa `$HOME/.local/share/mergen` (`0700` özel izinler).
 
-## 4. Geçmiş, raporlar ve çıktı dili
+## 4. Geçmiş, fark analizi, şablonlar ve raporlar
 
-Varsayılan terminal çıktıları (`doctor`, `setup`, `scan --dry-run`, tarama özeti, `scans list`, `scans show`) ilk kez kullananlar için okunabilir **Türkçe** olarak gösterilir (`TCP`, `HTTP`, `TLS`, `DNS`, `IPv4`, `SHA-256`, `JSON`, `wordlist`, `Bubblewrap` gibi teknik terimler korunur).
+Varsayılan terminal çıktıları (`doctor`, `setup`, `scan --dry-run`, tarama özeti, `scans list`, `scans show`) okunabilir **Türkçe** olarak gösterilir (`TCP`, `HTTP`, `TLS`, `DNS`, `IPv4`, `SHA-256`, `JSON`, `EPSS`, `wordlist`, `Bubblewrap` gibi teknik terimler korunur). Native HTTP yanıtlarından ek istek yapılmadan güvenlik başlıkları (`HSTS`, `CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`), teknoloji başlıkları (`Server`, `X-Powered-By`) ve `Set-Cookie` bayrak eksiklikleri (çerez değeri saklanmadan) raporlanır.
 
 - Dil seçimi: `--lang tr|en` veya `MERGEN_LANG=tr|en` ortam değişkeni (varsayılan: `tr`).
-- Makinece okunabilir JSON çıktısı: global `--json` bayrağı (`mergen doctor --json`, `mergen scans list --json`, vb.).
-- Rapor dışa aktarma: `report` komutu varsayılan olarak Schema 1 `json` üretir; okunabilir metin için `--format text` kullanılabilir.
+- Makinece okunabilir JSON çıktısı: global `--json` bayrağı.
+- Rapor dışa aktarma: `--format json|text|html|md` (varsayılan `json`, Schema 1). HTML tek dosyalık ve çevrimdışıdır.
 
 ```sh
 ./bin/mergen scans list
 ./bin/mergen scans show <scan-id>
+./bin/mergen scans diff <eski-id> <yeni-id>
+./bin/mergen report <scan-id> --format html --output rapor.html
+./bin/mergen report <scan-id> --format md --output rapor.md
 ./bin/mergen report <scan-id> --format text
 ./bin/mergen report <scan-id> --format json --output report.json
+./bin/mergen presets save lab-web 127.0.0.1 --profile quick --ports 8080 --passive-scripts
+./bin/mergen presets list
+./bin/mergen scan --preset lab-web --yes
+./bin/mergen scan --resume <scan-id> --yes
 ./bin/mergen --lang en doctor
 ```
 

@@ -1,4 +1,4 @@
-use crate::model::{Observation, ServiceMethod};
+use crate::model::{Observation, ScriptOutput, ServiceMethod};
 use quick_xml::{
     Reader, XmlVersion,
     events::{BytesStart, Event},
@@ -12,6 +12,8 @@ use std::{
 
 // shortcut: cap event nesting at 128, raise only if a valid Nmap fixture exceeds it.
 const MAX_XML_DEPTH: usize = 128;
+const MAX_SCRIPTS_PER_PORT: usize = 8;
+const MAX_SCRIPT_OUTPUT_CHARS: usize = 2048;
 
 #[derive(Debug)]
 pub struct NmapResult {
@@ -45,6 +47,7 @@ struct ServiceRecord {
     version: Option<String>,
     extrainfo: Option<String>,
     cpes: Vec<String>,
+    scripts: Vec<ScriptOutput>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +62,7 @@ struct PortRecord {
     state: Option<String>,
     service_count: u8,
     service: Option<ServiceRecord>,
+    scripts: Vec<ScriptOutput>,
 }
 
 #[derive(Debug)]
@@ -252,6 +256,7 @@ impl<'a> Parser<'a> {
                 state: None,
                 service_count: 0,
                 service: None,
+                scripts: Vec::new(),
             });
             self.explicit_ports.insert(number);
         } else if path_is(&self.stack, &[b"nmaprun", b"host", b"ports", b"port"])
@@ -307,6 +312,25 @@ impl<'a> Parser<'a> {
                     version: non_empty("version"),
                     extrainfo: non_empty("extrainfo"),
                     cpes: Vec::new(),
+                    scripts: Vec::new(),
+                });
+            }
+        } else if path_is(&self.stack, &[b"nmaprun", b"host", b"ports", b"port"])
+            && name == b"script"
+        {
+            if let Some(port) = self.current_port.as_mut()
+                && port.scripts.len() < MAX_SCRIPTS_PER_PORT
+                && let Some(id) = attributes.get("id").filter(|s| !s.trim().is_empty())
+                && let Some(output) = attributes.get("output").filter(|s| !s.trim().is_empty())
+            {
+                let clipped: String = output
+                    .trim()
+                    .chars()
+                    .take(MAX_SCRIPT_OUTPUT_CHARS)
+                    .collect();
+                port.scripts.push(ScriptOutput {
+                    id: id.trim().to_owned(),
+                    output: clipped,
                 });
             }
         } else if path_is(
@@ -353,7 +377,13 @@ impl<'a> Parser<'a> {
             let state = port
                 .state
                 .ok_or_else(|| ParseError::new("TCP port is missing state"))?;
-            let service = (state == "open").then_some(port.service).flatten();
+            let service = (state == "open")
+                .then_some(port.service)
+                .flatten()
+                .map(|mut svc| {
+                    svc.scripts = port.scripts;
+                    svc
+                });
             let record = (state, service);
             if let Some(existing) = self.ports.get(&port.number) {
                 if existing != &record {
@@ -428,6 +458,7 @@ impl<'a> Parser<'a> {
                     version: service.version,
                     extrainfo: service.extrainfo,
                     cpes: service.cpes,
+                    scripts: service.scripts,
                     evidence_id: evidence_id.to_owned(),
                 });
             }

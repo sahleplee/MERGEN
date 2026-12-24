@@ -226,6 +226,138 @@ pub fn parse_headers(bytes: &[u8]) -> Result<(u16, Option<String>), String> {
     }
 }
 
+/// Passive security header, technology fingerprint, and Set-Cookie flag audit
+/// computed strictly from already-captured curl response headers (zero extra requests).
+/// Never records raw cookie values — only cookie names and missing attribute names.
+pub fn analyze_http_headers(
+    bytes: &[u8],
+    is_https: bool,
+) -> Option<crate::model::HttpSecurityInfo> {
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut remaining = text;
+    let final_block = loop {
+        let (block, rest) = remaining.split_once("\r\n\r\n")?;
+        let mut lines = block.split("\r\n");
+        let mut status_line = lines.next()?.splitn(3, ' ');
+        if !matches!(status_line.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+            return None;
+        }
+        let status: u16 = status_line.next()?.parse().ok()?;
+        if (100..200).contains(&status) {
+            if status == 101 {
+                return None;
+            }
+            remaining = rest;
+            continue;
+        }
+        break block;
+    };
+
+    let mut present_set: BTreeSet<String> = BTreeSet::new();
+    let mut technologies: Vec<String> = Vec::new();
+    let mut cookie_issues: Vec<String> = Vec::new();
+
+    for line in final_block.split("\r\n").skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let lower = name.trim().to_ascii_lowercase();
+        let val = value.trim();
+        match lower.as_str() {
+            "content-security-policy"
+            | "x-frame-options"
+            | "x-content-type-options"
+            | "referrer-policy"
+            | "permissions-policy"
+            | "strict-transport-security" => {
+                if !val.is_empty() {
+                    present_set.insert(lower);
+                }
+            }
+            "server" | "x-powered-by" | "x-aspnet-version" | "x-generator" => {
+                if !val.is_empty() {
+                    let clipped: String = val.chars().take(128).collect();
+                    let label = format!("{}: {clipped}", name.trim());
+                    if !technologies.contains(&label) {
+                        technologies.push(label);
+                    }
+                }
+            }
+            "set-cookie" => {
+                let mut parts = val.split(';');
+                let first = parts.next().unwrap_or("").trim();
+                let cookie_name = first
+                    .split_once('=')
+                    .map(|(n, _)| n.trim())
+                    .unwrap_or(first);
+                let safe_name = if cookie_name.is_empty() {
+                    "cookie"
+                } else {
+                    cookie_name
+                };
+                let mut has_httponly = false;
+                let mut has_samesite = false;
+                let mut has_secure = false;
+                for attr in parts {
+                    let attr_lower = attr.trim().to_ascii_lowercase();
+                    if attr_lower == "httponly" {
+                        has_httponly = true;
+                    } else if attr_lower == "secure" {
+                        has_secure = true;
+                    } else if attr_lower.starts_with("samesite=") || attr_lower == "samesite" {
+                        has_samesite = true;
+                    }
+                }
+                let mut missing = Vec::new();
+                if is_https && !has_secure {
+                    missing.push("Secure");
+                }
+                if !has_httponly {
+                    missing.push("HttpOnly");
+                }
+                if !has_samesite {
+                    missing.push("SameSite");
+                }
+                if !missing.is_empty() {
+                    let clipped: String = safe_name.chars().take(64).collect();
+                    cookie_issues.push(format!("{clipped}: missing {}", missing.join(", ")));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut expected: Vec<&str> = vec![
+        "content-security-policy",
+        "x-frame-options",
+        "x-content-type-options",
+        "referrer-policy",
+        "permissions-policy",
+    ];
+    if is_https {
+        expected.push("strict-transport-security");
+    }
+    let mut present_headers = Vec::new();
+    let mut missing_headers = Vec::new();
+    for h in expected {
+        if present_set.contains(h) {
+            present_headers.push(h.to_owned());
+        } else {
+            missing_headers.push(h.to_owned());
+        }
+    }
+
+    Some(crate::model::HttpSecurityInfo {
+        present_headers,
+        missing_headers,
+        technologies,
+        cookie_issues,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +464,47 @@ mod tests {
                 .iter()
                 .any(|arg| matches!(arg.as_str(), "--location" | "--insecure" | "--next"))
         );
+    }
+
+    #[test]
+    fn analyzes_http_security_headers_tech_and_cookies_without_leaking_values() {
+        let raw = b"HTTP/1.1 200 OK\r\n\
+Server: nginx/1.24.0\r\n\
+X-Powered-By: PHP/8.2\r\n\
+X-Content-Type-Options: nosniff\r\n\
+Strict-Transport-Security: max-age=31536000\r\n\
+Set-Cookie: sid=SECRETVALUE123; Path=/\r\n\
+Set-Cookie: prefs=abc; Secure; HttpOnly; SameSite=Lax\r\n\
+\r\n";
+        let info = analyze_http_headers(raw, true).unwrap();
+        assert!(
+            info.present_headers
+                .contains(&"x-content-type-options".into())
+        );
+        assert!(
+            info.present_headers
+                .contains(&"strict-transport-security".into())
+        );
+        assert!(
+            info.missing_headers
+                .contains(&"content-security-policy".into())
+        );
+        assert!(info.missing_headers.contains(&"x-frame-options".into()));
+        assert!(
+            info.technologies
+                .iter()
+                .any(|t| t == "Server: nginx/1.24.0")
+        );
+        assert!(
+            info.technologies
+                .iter()
+                .any(|t| t == "X-Powered-By: PHP/8.2")
+        );
+        assert_eq!(info.cookie_issues.len(), 1);
+        assert_eq!(
+            info.cookie_issues[0],
+            "sid: missing Secure, HttpOnly, SameSite"
+        );
+        assert!(!info.cookie_issues[0].contains("SECRETVALUE123"));
     }
 }

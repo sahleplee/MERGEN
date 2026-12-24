@@ -3,12 +3,17 @@ pub mod adapters;
 pub mod cve;
 #[cfg(unix)]
 pub(crate) mod cve_db;
+pub mod diff;
 #[cfg(unix)]
 pub mod display;
 #[cfg(unix)]
 pub mod doctor;
 pub mod model;
+#[cfg(unix)]
+pub mod presets;
 pub mod report;
+#[cfg(unix)]
+pub mod report_export;
 pub mod runner;
 #[cfg(unix)]
 pub mod scan;

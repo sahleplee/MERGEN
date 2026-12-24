@@ -90,6 +90,8 @@ pub struct CatalogStatus {
     pub nvd_range_count: usize,
     pub nvd_feeds_synced: usize,
     pub nvd_last_updated: Option<String>,
+    pub epss_count: usize,
+    pub debian_fix_count: usize,
     pub effective_entries: usize,
 }
 
@@ -99,6 +101,8 @@ pub enum UpdateSource {
     All,
     Nvd,
     Kev,
+    Epss,
+    Debian,
 }
 
 #[derive(Clone, Debug)]
@@ -115,10 +119,14 @@ pub struct UpdatePlan {
     pub end_year: Option<u16>,
     pub nvd_feeds: Vec<String>,
     pub include_kev: bool,
+    pub include_epss: bool,
+    pub include_debian: bool,
     pub db_path: PathBuf,
     pub kev_path: PathBuf,
     pub base_url: String,
     pub kev_url: String,
+    pub epss_url: String,
+    pub debian_url: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -135,6 +143,8 @@ pub struct UpdateSummary {
     pub feeds: Vec<FeedUpdateResult>,
     pub kev_entries: Option<usize>,
     pub kev_matched_in_db: usize,
+    pub epss_entries: Option<usize>,
+    pub debian_fix_entries: Option<usize>,
     pub db_cve_count: usize,
     pub db_range_count: usize,
     pub db_size_bytes: u64,
@@ -447,9 +457,12 @@ fn match_entry(
                 matched_cpe: ctx.matched_cpe.clone(),
                 severity: entry.severity,
                 cvss: entry.cvss,
+                epss: None,
+                epss_percentile: None,
                 kev: entry.kev,
                 status: ctx.status,
                 backport_possible: ctx.backport_possible,
+                backport_note: None,
                 summary_tr: entry.summary_tr.clone(),
                 summary_en: entry.summary_en.clone(),
                 reference: entry.reference.clone(),
@@ -485,9 +498,12 @@ fn match_sqlite(
                 matched_cpe: ctx.matched_cpe.clone(),
                 severity: row.severity,
                 cvss: row.cvss,
+                epss: None,
+                epss_percentile: None,
                 kev: row.kev,
                 status: ctx.status,
                 backport_possible: ctx.backport_possible,
+                backport_note: None,
                 summary_tr: row.summary.clone(),
                 summary_en: row.summary,
                 reference: row.reference,
@@ -547,13 +563,27 @@ pub fn match_observations(observations: &[Observation], data_dir: Option<&Path>)
                         backport_possible: backport,
                         evidence_ids: vec![evidence_id.clone()],
                     };
-                    for f in match_entry(&catalog, &vendor, &prod, ver, &ctx) {
+                    for mut f in match_entry(&catalog, &vendor, &prod, ver, &ctx) {
                         if seen.insert((f.target.clone(), f.id.clone())) {
+                            refine_debian_backport(
+                                &mut f,
+                                data_dir,
+                                &prod,
+                                version.as_deref(),
+                                extrainfo.as_deref(),
+                            );
                             findings.push(f);
                         }
                     }
-                    for f in match_sqlite(data_dir, &vendor, &prod, ver, &ctx) {
+                    for mut f in match_sqlite(data_dir, &vendor, &prod, ver, &ctx) {
                         if seen.insert((f.target.clone(), f.id.clone())) {
+                            refine_debian_backport(
+                                &mut f,
+                                data_dir,
+                                &prod,
+                                version.as_deref(),
+                                extrainfo.as_deref(),
+                            );
                             findings.push(f);
                         }
                     }
@@ -574,19 +604,34 @@ pub fn match_observations(observations: &[Observation], data_dir: Option<&Path>)
                 backport_possible: backport,
                 evidence_ids: vec![evidence_id.clone()],
             };
-            for f in match_entry(&catalog, vendor, prod, ver, &ctx) {
+            for mut f in match_entry(&catalog, vendor, prod, ver, &ctx) {
                 if seen.insert((f.target.clone(), f.id.clone())) {
+                    refine_debian_backport(
+                        &mut f,
+                        data_dir,
+                        prod,
+                        version.as_deref(),
+                        extrainfo.as_deref(),
+                    );
                     findings.push(f);
                 }
             }
-            for f in match_sqlite(data_dir, vendor, prod, ver, &ctx) {
+            for mut f in match_sqlite(data_dir, vendor, prod, ver, &ctx) {
                 if seen.insert((f.target.clone(), f.id.clone())) {
+                    refine_debian_backport(
+                        &mut f,
+                        data_dir,
+                        prod,
+                        version.as_deref(),
+                        extrainfo.as_deref(),
+                    );
                     findings.push(f);
                 }
             }
         }
     }
 
+    enrich_epss(&mut findings, data_dir);
     sort_findings(&mut findings);
 
     let mut per_target: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -633,9 +678,12 @@ pub fn lookup_limited(
                 matched_cpe: None,
                 severity: entry.severity,
                 cvss: entry.cvss,
+                epss: None,
+                epss_percentile: None,
                 kev: entry.kev,
                 status: FindingStatus::NeedsVerification,
                 backport_possible: false,
+                backport_note: None,
                 summary_tr: entry.summary_tr,
                 summary_en: entry.summary_en,
                 reference: entry.reference,
@@ -655,15 +703,19 @@ pub fn lookup_limited(
                 matched_cpe: None,
                 severity: row.severity,
                 cvss: row.cvss,
+                epss: None,
+                epss_percentile: None,
                 kev: row.kev,
                 status: FindingStatus::NeedsVerification,
                 backport_possible: false,
+                backport_note: None,
                 summary_tr: row.summary.clone(),
                 summary_en: row.summary,
                 reference: row.reference,
                 source_evidence_ids: vec![],
             });
         }
+        enrich_epss(&mut findings, data_dir);
         return findings;
     }
 
@@ -715,9 +767,12 @@ pub fn lookup_limited(
                 matched_cpe: matched_cpe.clone(),
                 severity: entry.severity,
                 cvss: entry.cvss,
+                epss: None,
+                epss_percentile: None,
                 kev: entry.kev,
                 status,
                 backport_possible: backport,
+                backport_note: None,
                 summary_tr: entry.summary_tr.clone(),
                 summary_en: entry.summary_en.clone(),
                 reference: entry.reference.clone(),
@@ -747,9 +802,12 @@ pub fn lookup_limited(
                     matched_cpe: matched_cpe.clone(),
                     severity: row.severity,
                     cvss: row.cvss,
+                    epss: None,
+                    epss_percentile: None,
                     kev: row.kev,
                     status,
                     backport_possible: backport,
+                    backport_note: None,
                     summary_tr: row.summary.clone(),
                     summary_en: row.summary,
                     reference: row.reference,
@@ -759,6 +817,7 @@ pub fn lookup_limited(
         }
     }
 
+    enrich_epss(&mut findings, data_dir);
     sort_findings(&mut findings);
     if let Some(max) = limit
         && max > 0
@@ -769,11 +828,231 @@ pub fn lookup_limited(
     findings
 }
 
+fn enrich_epss(findings: &mut [Finding], data_dir: Option<&Path>) {
+    let Some(dir) = data_dir else {
+        return;
+    };
+    if findings.is_empty() {
+        return;
+    }
+    let ids: Vec<String> = findings.iter().map(|f| f.id.clone()).collect();
+    let map = cve_db::load_epss_map(dir, &ids);
+    for f in findings {
+        if let Some(&(epss, pct)) = map.get(&f.id.to_ascii_uppercase()) {
+            f.epss = Some(epss);
+            f.epss_percentile = Some(pct);
+        }
+    }
+}
+
+fn debian_source_packages(product: &str) -> Vec<String> {
+    let p = product.trim().to_ascii_lowercase();
+    let mut out = vec![p.clone()];
+    let alias = match p.as_str() {
+        "http_server" | "httpd" | "apache" => Some("apache2"),
+        "exim" => Some("exim4"),
+        "proftpd" => Some("proftpd-dfsg"),
+        "dropbear_ssh" => Some("dropbear"),
+        "bind" => Some("bind9"),
+        _ => None,
+    };
+    if let Some(a) = alias {
+        out.push(a.to_owned());
+    }
+    out
+}
+
+fn extract_debian_context(
+    version: Option<&str>,
+    extrainfo: Option<&str>,
+) -> Option<(Option<String>, String)> {
+    let combined = format!("{} {}", version.unwrap_or(""), extrainfo.unwrap_or(""));
+    let lower = combined.to_ascii_lowercase();
+    let release = if lower.contains("deb10") || lower.contains("buster") {
+        Some("buster".to_owned())
+    } else if lower.contains("deb11") || lower.contains("bullseye") {
+        Some("bullseye".to_owned())
+    } else if lower.contains("deb12") || lower.contains("bookworm") {
+        Some("bookworm".to_owned())
+    } else if lower.contains("deb13") || lower.contains("trixie") {
+        Some("trixie".to_owned())
+    } else if lower.contains("deb14") || lower.contains("forky") {
+        Some("forky".to_owned())
+    } else if lower.contains("debian") {
+        None
+    } else {
+        return None;
+    };
+
+    let up = version.unwrap_or("").trim();
+    if up.is_empty() {
+        return None;
+    }
+    let pkg_ver = if up.contains('-') {
+        up.to_owned()
+    } else {
+        let extra = extrainfo?;
+        let rev = extra.split_whitespace().find_map(|tok| {
+            tok.strip_prefix("Debian-")
+                .or_else(|| tok.strip_prefix("debian-"))
+        })?;
+        format!("{up}-{rev}")
+    };
+    Some((release, pkg_ver))
+}
+
+fn cmp_debian_rev(a: &str, b: &str) -> Ordering {
+    let (mut ia, mut ib) = (a.as_bytes(), b.as_bytes());
+    let char_weight = |c: u8| -> i32 {
+        match c {
+            b'~' => -1,
+            b'+' | b'.' | b'-' | b'_' => 256,
+            _ => c as i32,
+        }
+    };
+    while !ia.is_empty() || !ib.is_empty() {
+        // Non-digit run
+        while !ia.is_empty() && !ia[0].is_ascii_digit() || !ib.is_empty() && !ib[0].is_ascii_digit()
+        {
+            let ca = ia.first().copied().map(char_weight).unwrap_or(0);
+            let cb = ib.first().copied().map(char_weight).unwrap_or(0);
+            match ca.cmp(&cb) {
+                Ordering::Equal => {
+                    if !ia.is_empty() {
+                        ia = &ia[1..];
+                    }
+                    if !ib.is_empty() {
+                        ib = &ib[1..];
+                    }
+                }
+                ord => return ord,
+            }
+            if !ia.is_empty() && ia[0].is_ascii_digit() && !ib.is_empty() && ib[0].is_ascii_digit()
+            {
+                break;
+            }
+        }
+        // Digit run
+        let da = ia
+            .iter()
+            .position(|b| !b.is_ascii_digit())
+            .unwrap_or(ia.len());
+        let db = ib
+            .iter()
+            .position(|b| !b.is_ascii_digit())
+            .unwrap_or(ib.len());
+        let na: u64 = std::str::from_utf8(&ia[..da])
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let nb: u64 = std::str::from_utf8(&ib[..db])
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        match na.cmp(&nb) {
+            Ordering::Equal => {
+                ia = &ia[da..];
+                ib = &ib[db..];
+            }
+            ord => return ord,
+        }
+    }
+    Ordering::Equal
+}
+
+pub fn compare_debian_versions(a: &str, b: &str) -> Ordering {
+    fn strip_epoch(v: &str) -> (Option<u64>, &str) {
+        if let Some((ep, rest)) = v.split_once(':')
+            && let Ok(n) = ep.parse::<u64>()
+        {
+            (Some(n), rest)
+        } else {
+            (None, v)
+        }
+    }
+    let (ea, va) = strip_epoch(a.trim());
+    let (eb, vb) = strip_epoch(b.trim());
+    // Split upstream and Debian revision on the last '-'.
+    let (ua, ra) = va.rsplit_once('-').unwrap_or((va, ""));
+    let (ub, rb) = vb.rsplit_once('-').unwrap_or((vb, ""));
+    // Nmap banners omit Debian epochs (e.g. OpenSSH `1:8.4p1-5+deb11u2` appears as `8.4p1 Debian-5+deb11u2`).
+    // Compare epochs only when both strings carry one explicitly.
+    if let (Some(na), Some(nb)) = (ea, eb) {
+        match na.cmp(&nb) {
+            Ordering::Equal => {}
+            ord => return ord,
+        }
+    }
+    match compare_versions(ua, ub) {
+        Ordering::Equal => cmp_debian_rev(ra, rb),
+        ord => ord,
+    }
+}
+
+fn refine_debian_backport(
+    finding: &mut Finding,
+    data_dir: Option<&Path>,
+    product: &str,
+    version: Option<&str>,
+    extrainfo: Option<&str>,
+) {
+    let Some(dir) = data_dir else {
+        return;
+    };
+    let Some((release_opt, pkg_ver)) = extract_debian_context(version, extrainfo) else {
+        return;
+    };
+    let pkgs = debian_source_packages(product);
+    let fixes = cve_db::query_debian_fixes(dir, &finding.id, &pkgs);
+    if fixes.is_empty() {
+        return;
+    }
+    let chosen = if let Some(rel) = release_opt.as_deref() {
+        fixes.iter().find(|r| r.release == rel)
+    } else {
+        ["bookworm", "trixie", "bullseye"]
+            .iter()
+            .find_map(|rel| fixes.iter().find(|r| r.release == *rel))
+    };
+    let Some(fix) = chosen else {
+        return;
+    };
+    if fix.status == "resolved" {
+        if fix.fixed_version.as_deref() == Some("0") {
+            finding.status = FindingStatus::NotAffected;
+            finding.backport_note = Some(format!(
+                "Debian {}: etkilenmiyor (not affected)",
+                fix.release
+            ));
+        } else if let Some(fixed) = fix.fixed_version.as_deref() {
+            if compare_debian_versions(&pkg_ver, fixed) != Ordering::Less {
+                finding.status = FindingStatus::NotAffected;
+                finding.backport_note = Some(format!("Debian {}: {fixed} ile yamalı", fix.release));
+            } else {
+                finding.backport_note = Some(format!(
+                    "Debian {}: {fixed} sürümünde yamalandı (gözlemlenen {pkg_ver} daha eski)",
+                    fix.release
+                ));
+            }
+        }
+    } else if fix.status == "open" {
+        finding.backport_note = Some(format!("Debian {}: henüz yama yok (open)", fix.release));
+    }
+}
+
 fn sort_findings(findings: &mut [Finding]) {
     findings.sort_by(|a, b| {
-        a.severity
-            .cmp(&b.severity)
+        let a_na = a.status == FindingStatus::NotAffected;
+        let b_na = b.status == FindingStatus::NotAffected;
+        a_na.cmp(&b_na)
+            .then_with(|| a.severity.cmp(&b.severity))
             .then_with(|| b.kev.cmp(&a.kev))
+            .then_with(|| {
+                b.epss
+                    .unwrap_or(0.0)
+                    .partial_cmp(&a.epss.unwrap_or(0.0))
+                    .unwrap_or(Ordering::Equal)
+            })
             .then_with(|| {
                 b.cvss
                     .unwrap_or(0.0)
@@ -824,6 +1103,8 @@ pub fn status(data_dir: &Path) -> CatalogStatus {
         nvd_range_count: db.range_count,
         nvd_feeds_synced: db.feeds_synced,
         nvd_last_updated: db.last_updated,
+        epss_count: db.epss_count,
+        debian_fix_count: db.debian_fix_count,
         effective_entries,
     }
 }
@@ -854,8 +1135,26 @@ fn is_gzip_file(path: &Path) -> bool {
         && magic == [0x1f, 0x8b]
 }
 
+fn is_csv_file(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    name.ends_with(".csv") || name.ends_with(".csv.gz")
+}
+
 pub fn import_file(src: &Path, data_dir: &Path) -> Result<ImportSummary, String> {
     if is_gzip_file(src) {
+        if is_csv_file(src) {
+            let (entries, sha256) = cve_db::ingest_epss_gz_file(data_dir, src)?;
+            return Ok(ImportSummary {
+                kind: "epss".into(),
+                destination: cve_db::db_path(data_dir),
+                entries,
+                sha256,
+            });
+        }
         let res = cve_db::ingest_nvd_gz_file(data_dir, "imported", "local", None, src)?;
         if let Some(kev_ids) = read_local_kev_ids(data_dir) {
             let _ = cve_db::apply_kev_ids(data_dir, &kev_ids);
@@ -865,6 +1164,16 @@ pub fn import_file(src: &Path, data_dir: &Path) -> Result<ImportSummary, String>
             destination: cve_db::db_path(data_dir),
             entries: res.cves_indexed,
             sha256: res.sha256,
+        });
+    }
+
+    if is_csv_file(src) {
+        let (entries, sha256) = cve_db::ingest_epss_csv_file(data_dir, src)?;
+        return Ok(ImportSummary {
+            kind: "epss".into(),
+            destination: cve_db::db_path(data_dir),
+            entries,
+            sha256,
         });
     }
 
@@ -899,16 +1208,29 @@ pub fn import_file(src: &Path, data_dir: &Path) -> Result<ImportSummary, String>
         }
     }
 
-    let res = cve_db::ingest_nvd_json_file(data_dir, "imported", "local", None, src)?;
-    if let Some(kev_ids) = read_local_kev_ids(data_dir) {
-        let _ = cve_db::apply_kev_ids(data_dir, &kev_ids);
+    match cve_db::ingest_nvd_json_file(data_dir, "imported", "local", None, src) {
+        Ok(res) => {
+            if let Some(kev_ids) = read_local_kev_ids(data_dir) {
+                let _ = cve_db::apply_kev_ids(data_dir, &kev_ids);
+            }
+            Ok(ImportSummary {
+                kind: "nvd_json_2_0".into(),
+                destination: cve_db::db_path(data_dir),
+                entries: res.cves_indexed,
+                sha256: res.sha256,
+            })
+        }
+        Err(nvd_err) => {
+            let (entries, sha256) = cve_db::ingest_debian_tracker_file(data_dir, src)
+                .map_err(|deb_err| format!("{nvd_err}; not Debian tracker either: {deb_err}"))?;
+            Ok(ImportSummary {
+                kind: "debian_tracker".into(),
+                destination: cve_db::db_path(data_dir),
+                entries,
+                sha256,
+            })
+        }
     }
-    Ok(ImportSummary {
-        kind: "nvd_json_2_0".into(),
-        destination: cve_db::db_path(data_dir),
-        entries: res.cves_indexed,
-        sha256: res.sha256,
-    })
 }
 
 pub fn update_kev(data_dir: &Path) -> Result<ImportSummary, String> {
@@ -969,6 +1291,8 @@ pub fn plan_update(data_dir: &Path, options: &UpdateOptions) -> Result<UpdatePla
     let current = current_utc_year();
     let include_nvd = matches!(options.source, UpdateSource::All | UpdateSource::Nvd);
     let include_kev = matches!(options.source, UpdateSource::All | UpdateSource::Kev);
+    let include_epss = matches!(options.source, UpdateSource::All | UpdateSource::Epss);
+    let include_debian = matches!(options.source, UpdateSource::All | UpdateSource::Debian);
 
     let (start_year, end_year, nvd_feeds) = if include_nvd {
         let start = if options.full {
@@ -1000,10 +1324,14 @@ pub fn plan_update(data_dir: &Path, options: &UpdateOptions) -> Result<UpdatePla
         end_year,
         nvd_feeds,
         include_kev,
+        include_epss,
+        include_debian,
         db_path: cve_db::db_path(data_dir),
         kev_path: data_dir.join(LOCAL_KEV_FILE),
         base_url: cve_db::NVD_FEED_BASE_URL.into(),
         kev_url: CISA_KEV_URL.into(),
+        epss_url: cve_db::EPSS_CSV_GZ_URL.into(),
+        debian_url: cve_db::DEBIAN_TRACKER_URL.into(),
     })
 }
 
@@ -1074,11 +1402,35 @@ where
         kev_matched_in_db = cve_db::apply_kev_ids(data_dir, &kev_ids)?;
     }
 
+    let mut epss_entries = None;
+    if plan.include_epss {
+        on_progress("[down] EPSS skorları (.csv.gz)...");
+        let tmp_gz = cve_db::download_epss_gz(data_dir)?;
+        on_progress("[idx ] EPSS -> cve.sqlite3...");
+        let (count, _) = cve_db::ingest_epss_gz_file(data_dir, tmp_gz.path())?;
+        drop(tmp_gz);
+        epss_entries = Some(count);
+        on_progress(&format!("[ ok ] EPSS: {count} skor"));
+    }
+
+    let mut debian_fix_entries = None;
+    if plan.include_debian {
+        on_progress("[down] Debian Security Tracker JSON...");
+        let tmp_json = cve_db::download_debian_tracker(data_dir)?;
+        on_progress("[idx ] Debian tracker -> cve.sqlite3...");
+        let (count, _) = cve_db::ingest_debian_tracker_file(data_dir, tmp_json.path())?;
+        drop(tmp_json);
+        debian_fix_entries = Some(count);
+        on_progress(&format!("[ ok ] Debian: {count} kayıt"));
+    }
+
     let st = cve_db::stats(data_dir);
     Ok(UpdateSummary {
         feeds,
         kev_entries,
         kev_matched_in_db,
+        epss_entries,
+        debian_fix_entries,
         db_cve_count: st.cve_count,
         db_range_count: st.range_count,
         db_size_bytes: st.size_bytes,
@@ -1188,6 +1540,7 @@ mod tests {
                 version: Some("2.4.49".into()),
                 extrainfo: None,
                 cpes: vec!["cpe:/a:apache:http_server:2.4.49".into()],
+                scripts: vec![],
                 evidence_id: "ev-table".into(),
             },
             Observation::Service {
@@ -1200,6 +1553,7 @@ mod tests {
                 version: Some("2.4.49".into()),
                 extrainfo: None,
                 cpes: vec!["cpe:/a:apache:http_server:2.4.49".into()],
+                scripts: vec![],
                 evidence_id: "ev-probed".into(),
             },
         ];

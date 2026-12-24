@@ -80,6 +80,7 @@ fn report_observation_preserves_service_evidence_method() {
         version: None,
         extrainfo: None,
         cpes: vec![],
+        scripts: vec![],
         evidence_id: "sample".into(),
     })
     .unwrap();

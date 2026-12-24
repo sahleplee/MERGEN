@@ -1,9 +1,12 @@
 use crate::{
-    cve::{self, CatalogStatus},
+    cve::{self, CatalogStatus, UpdateOptions, UpdateSource},
+    diff::{self, ScanDiff},
     display::{self, Lang},
     doctor::{self, DoctorReport},
-    model::{Observation, Profile, Report, Scan, ScanStatus, ServiceMethod},
+    model::{Finding, Observation, Profile, Report, Scan, ScanStatus, ServiceMethod},
+    presets::{self, Preset},
     report::export_json,
+    report_export,
     scan::{self, ScanEvent, ScanOptions},
     scope::{Scope, WebTarget},
     store::Store,
@@ -31,7 +34,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::{mpsc, watch};
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const FORM_FIELDS: usize = 7;
+const FORM_FIELDS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -39,6 +42,7 @@ pub enum Tab {
     LiveScan,
     History,
     System,
+    Cve,
 }
 
 impl Tab {
@@ -48,15 +52,17 @@ impl Tab {
             Self::LiveScan => 1,
             Self::History => 2,
             Self::System => 3,
+            Self::Cve => 4,
         }
     }
 
     fn from_index(index: usize) -> Self {
-        match index % 4 {
+        match index % 5 {
             0 => Self::NewScan,
             1 => Self::LiveScan,
             2 => Self::History,
-            _ => Self::System,
+            3 => Self::System,
+            _ => Self::Cve,
         }
     }
 
@@ -65,7 +71,7 @@ impl Tab {
     }
 
     fn prev(self) -> Self {
-        Self::from_index((self.index() + 3) % 4)
+        Self::from_index((self.index() + 4) % 5)
     }
 }
 
@@ -74,6 +80,9 @@ pub enum Modal {
     None,
     Help,
     ConfirmScan,
+    Diff,
+    ConfirmCveUpdate,
+    ConfirmCvePurge,
 }
 
 #[derive(Clone, Debug)]
@@ -84,6 +93,12 @@ pub enum AppAction {
     RefreshHistory,
     LoadReport(String),
     ExportJson(String, PathBuf),
+    ExportHtml(String, PathBuf),
+    ExportMarkdown(String, PathBuf),
+    ComputeDiff(String, String),
+    SavePreset(Preset),
+    StartCveUpdate,
+    RunCvePurge,
 }
 
 pub struct ScanForm {
@@ -94,8 +109,11 @@ pub struct ScanForm {
     pub http_rate: u32,
     pub task_timeout: String,
     pub insecure_tls: bool,
+    pub passive_scripts: bool,
     pub focused: usize,
     pub editing: bool,
+    pub preset_index: usize,
+    pub preset_msg: Option<String>,
 }
 
 impl Default for ScanForm {
@@ -108,8 +126,11 @@ impl Default for ScanForm {
             http_rate: 5,
             task_timeout: "1800".into(),
             insecure_tls: false,
+            passive_scripts: false,
             focused: 0,
             editing: false,
+            preset_index: 0,
+            preset_msg: None,
         }
     }
 }
@@ -179,6 +200,8 @@ impl ScanForm {
             ports,
             timeout: Duration::from_secs(timeout_secs),
             insecure_tls: self.insecure_tls,
+            passive_scripts: self.passive_scripts,
+            resume_scan_id: None,
             http_rate: self.http_rate,
             wordlist,
             data_directory: data_dir.to_path_buf(),
@@ -330,6 +353,19 @@ pub struct HistoryState {
     pub sub_tab: usize,
     pub detail_scroll: u16,
     pub status_msg: Option<String>,
+    pub diff_baseline: Option<String>,
+    pub diff_result: Option<ScanDiff>,
+}
+
+#[derive(Default)]
+pub struct CveViewState {
+    pub query: String,
+    pub editing: bool,
+    pub results: Vec<Finding>,
+    pub selected: usize,
+    pub updating: bool,
+    pub logs: Vec<String>,
+    pub status_msg: Option<String>,
 }
 
 pub struct App {
@@ -343,14 +379,17 @@ pub struct App {
     pub doctor_loading: bool,
     pub doctor_error: Option<String>,
     pub cve_status: CatalogStatus,
+    pub presets: Vec<Preset>,
     pub form: ScanForm,
     pub live: LiveState,
     pub history: HistoryState,
+    pub cve_view: CveViewState,
 }
 
 impl App {
     pub fn new(data_dir: PathBuf, lang: Lang) -> Self {
         let cve_status = cve::status(&data_dir);
+        let presets = presets::list(&data_dir).unwrap_or_default();
         Self {
             data_dir,
             lang,
@@ -362,9 +401,11 @@ impl App {
             doctor_loading: false,
             doctor_error: None,
             cve_status,
+            presets,
             form: ScanForm::default(),
             live: LiveState::default(),
             history: HistoryState::default(),
+            cve_view: CveViewState::default(),
         }
     }
 
@@ -382,12 +423,46 @@ impl App {
         }
 
         match self.modal {
-            Modal::Help => {
+            Modal::Help | Modal::Diff => {
                 if matches!(
                     key.code,
                     KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter | KeyCode::Char('q')
                 ) {
                     self.modal = Modal::None;
+                }
+                return None;
+            }
+            Modal::ConfirmCveUpdate => {
+                match key.code {
+                    KeyCode::Enter
+                    | KeyCode::Char('e')
+                    | KeyCode::Char('E')
+                    | KeyCode::Char('y')
+                    | KeyCode::Char('Y') => {
+                        self.modal = Modal::None;
+                        return Some(AppAction::StartCveUpdate);
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') => {
+                        self.modal = Modal::None;
+                    }
+                    _ => {}
+                }
+                return None;
+            }
+            Modal::ConfirmCvePurge => {
+                match key.code {
+                    KeyCode::Enter
+                    | KeyCode::Char('e')
+                    | KeyCode::Char('E')
+                    | KeyCode::Char('y')
+                    | KeyCode::Char('Y') => {
+                        self.modal = Modal::None;
+                        return Some(AppAction::RunCvePurge);
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') => {
+                        self.modal = Modal::None;
+                    }
+                    _ => {}
                 }
                 return None;
             }
@@ -440,6 +515,26 @@ impl App {
             return None;
         }
 
+        if self.tab == Tab::Cve && self.cve_view.editing {
+            match key.code {
+                KeyCode::Esc => {
+                    self.cve_view.editing = false;
+                }
+                KeyCode::Enter => {
+                    self.cve_view.editing = false;
+                    self.run_cve_search();
+                }
+                KeyCode::Backspace => {
+                    self.cve_view.query.pop();
+                }
+                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.cve_view.query.push(ch);
+                }
+                _ => {}
+            }
+            return None;
+        }
+
         // Global navigation keys (when not editing text).
         match key.code {
             KeyCode::Char('q') | KeyCode::Char('Q') => {
@@ -476,6 +571,10 @@ impl App {
             }
             KeyCode::Char('4') | KeyCode::F(4) => {
                 self.tab = Tab::System;
+                return None;
+            }
+            KeyCode::Char('5') | KeyCode::F(5) => {
+                self.tab = Tab::Cve;
                 return None;
             }
             KeyCode::Tab => {
@@ -527,6 +626,84 @@ impl App {
                     if self.form.validate(&self.data_dir, self.lang).is_ok() =>
                 {
                     self.modal = Modal::ConfirmScan;
+                }
+                KeyCode::Char('p') | KeyCode::Char('P') if !self.presets.is_empty() => {
+                    let idx = self.form.preset_index % self.presets.len();
+                    let p = self.presets[idx].clone();
+                    self.form.target = p.target;
+                    self.form.profile = p.profile;
+                    self.form.ports = p
+                        .ports
+                        .iter()
+                        .map(|n| n.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    self.form.wordlist = p
+                        .wordlist
+                        .map(|w| w.display().to_string())
+                        .unwrap_or_default();
+                    if let Some(r) = p.http_rate {
+                        self.form.http_rate = r;
+                    }
+                    if let Some(t) = p.task_timeout {
+                        self.form.task_timeout = t.to_string();
+                    }
+                    self.form.insecure_tls = p.insecure_tls;
+                    self.form.passive_scripts = p.passive_scripts;
+                    self.form.preset_index = (idx + 1) % self.presets.len();
+                    self.form.preset_msg = Some(format!(
+                        "{}: {}",
+                        if self.lang.is_tr() {
+                            "Şablon yüklendi"
+                        } else {
+                            "Loaded preset"
+                        },
+                        p.name
+                    ));
+                }
+                KeyCode::Char('w') | KeyCode::Char('W')
+                    if self.form.validate(&self.data_dir, self.lang).is_ok() =>
+                {
+                    let name = format!("tui-{}", self.presets.len() + 1);
+                    let ports: Vec<u16> = self
+                        .form
+                        .ports
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<u16>().ok())
+                        .filter(|&p| p > 0)
+                        .collect();
+                    let wl = self.form.wordlist.trim();
+                    let preset = Preset {
+                        name,
+                        target: self.form.target.trim().to_owned(),
+                        profile: self.form.profile,
+                        ports,
+                        wordlist: (!wl.is_empty()).then(|| PathBuf::from(wl)),
+                        http_rate: Some(self.form.http_rate),
+                        task_timeout: self.form.task_timeout.trim().parse().ok(),
+                        insecure_tls: self.form.insecure_tls,
+                        passive_scripts: self.form.passive_scripts,
+                    };
+                    return Some(AppAction::SavePreset(preset));
+                }
+                _ => {}
+            },
+            Tab::Cve => match key.code {
+                KeyCode::Char('/') | KeyCode::Enter => {
+                    self.cve_view.editing = true;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.cve_view.selected = self.cve_view.selected.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') if !self.cve_view.results.is_empty() => {
+                    self.cve_view.selected =
+                        (self.cve_view.selected + 1).min(self.cve_view.results.len() - 1);
+                }
+                KeyCode::Char('u') | KeyCode::Char('U') if !self.cve_view.updating => {
+                    self.modal = Modal::ConfirmCveUpdate;
+                }
+                KeyCode::Char('x') | KeyCode::Char('X') if !self.cve_view.updating => {
+                    self.modal = Modal::ConfirmCvePurge;
                 }
                 _ => {}
             },
@@ -583,10 +760,95 @@ impl App {
                     let path = PathBuf::from(format!("mergen-{id}.json"));
                     return Some(AppAction::ExportJson(id, path));
                 }
+                KeyCode::Char('h') | KeyCode::Char('H') if !self.history.scans.is_empty() => {
+                    let id = self.history.scans[self.history.selected].id.clone();
+                    let path = PathBuf::from(format!("mergen-{id}.html"));
+                    return Some(AppAction::ExportHtml(id, path));
+                }
+                KeyCode::Char('m') | KeyCode::Char('M') if !self.history.scans.is_empty() => {
+                    let id = self.history.scans[self.history.selected].id.clone();
+                    let path = PathBuf::from(format!("mergen-{id}.md"));
+                    return Some(AppAction::ExportMarkdown(id, path));
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') if !self.history.scans.is_empty() => {
+                    let scan = &self.history.scans[self.history.selected];
+                    let target = if let Some(ip) = scan.scope.network.first() {
+                        ip.to_string()
+                    } else if let Some(web) = scan.scope.web.first() {
+                        match web {
+                            WebTarget::Url(u) => u.clone(),
+                            WebTarget::Hostname(h) => h.clone(),
+                        }
+                    } else {
+                        String::new()
+                    };
+                    self.form.target = target;
+                    self.form.profile = scan.profile;
+                    self.form.http_rate = scan.limits.http_requests_per_second;
+                    self.form.task_timeout = scan.limits.port_discovery_seconds.to_string();
+                    self.form.insecure_tls = scan.insecure_tls;
+                    self.form.preset_msg = Some(format!(
+                        "{}: {}",
+                        if self.lang.is_tr() {
+                            "Geçmişten yüklendi"
+                        } else {
+                            "Loaded from history"
+                        },
+                        scan.id
+                    ));
+                    self.tab = Tab::NewScan;
+                }
+                KeyCode::Char('b') | KeyCode::Char('B') if !self.history.scans.is_empty() => {
+                    let id = self.history.scans[self.history.selected].id.clone();
+                    self.history.diff_baseline = Some(id.clone());
+                    self.history.status_msg = Some(format!(
+                        "{}: {id}",
+                        if self.lang.is_tr() {
+                            "Fark bazı"
+                        } else {
+                            "Diff baseline"
+                        }
+                    ));
+                }
+                KeyCode::Char('d') | KeyCode::Char('D') if self.history.scans.len() >= 2 => {
+                    let new_id = self.history.scans[self.history.selected].id.clone();
+                    let old_id = self.history.diff_baseline.clone().unwrap_or_else(|| {
+                        let idx = (self.history.selected + 1).min(self.history.scans.len() - 1);
+                        if idx == self.history.selected {
+                            self.history.scans[0].id.clone()
+                        } else {
+                            self.history.scans[idx].id.clone()
+                        }
+                    });
+                    return Some(AppAction::ComputeDiff(old_id, new_id));
+                }
                 _ => {}
             },
         }
         None
+    }
+
+    pub fn run_cve_search(&mut self) {
+        let q = self.cve_view.query.trim().to_owned();
+        if q.is_empty() {
+            self.cve_view.results.clear();
+            self.cve_view.selected = 0;
+            return;
+        }
+        let mut parts = q.split_whitespace();
+        let first = parts.next().unwrap_or("");
+        let ver = parts.next();
+        self.cve_view.results = cve::lookup_limited(first, ver, Some(&self.data_dir), Some(50));
+        self.cve_view.selected = 0;
+        self.cve_view.status_msg = Some(format!(
+            "{} {}",
+            self.cve_view.results.len(),
+            if self.lang.is_tr() {
+                "eşleşme"
+            } else {
+                "match(es)"
+            }
+        ));
     }
 
     fn toggle_form_field(&mut self, forward: bool) {
@@ -609,6 +871,9 @@ impl App {
             6 => {
                 self.form.insecure_tls = !self.form.insecure_tls;
             }
+            7 => {
+                self.form.passive_scripts = !self.form.passive_scripts;
+            }
             _ => {}
         }
     }
@@ -630,6 +895,7 @@ impl App {
             Tab::NewScan => self.draw_new_scan(frame, chunks[1]),
             Tab::LiveScan => self.draw_live_scan(frame, chunks[1]),
             Tab::History => self.draw_history(frame, chunks[1]),
+            Tab::Cve => self.draw_cve(frame, chunks[1]),
         }
         self.draw_footer(frame, chunks[2]);
 
@@ -637,15 +903,30 @@ impl App {
             Modal::None => {}
             Modal::Help => self.draw_help_modal(frame, area),
             Modal::ConfirmScan => self.draw_confirm_modal(frame, area),
+            Modal::Diff => self.draw_diff_modal(frame, area),
+            Modal::ConfirmCveUpdate => self.draw_cve_confirm_modal(frame, area, false),
+            Modal::ConfirmCvePurge => self.draw_cve_confirm_modal(frame, area, true),
         }
     }
 
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
         let tr = self.lang.is_tr();
         let titles = if tr {
-            vec!["1: Yeni Tarama", "2: Canlı Akış", "3: Geçmiş", "4: Sistem"]
+            vec![
+                "1: Yeni Tarama",
+                "2: Canlı Akış",
+                "3: Geçmiş",
+                "4: Sistem",
+                "5: CVE",
+            ]
         } else {
-            vec!["1: New Scan", "2: Live", "3: History", "4: System"]
+            vec![
+                "1: New Scan",
+                "2: Live",
+                "3: History",
+                "4: System",
+                "5: CVE",
+            ]
         };
         let status_badge = if self.live.running {
             let sp = SPINNER[(self.tick as usize) % SPINNER.len()];
@@ -969,6 +1250,7 @@ impl App {
                 "HTTP Hızı (1-5/sn)",
                 "Süre Sınırı (sn)",
                 "TLS Doğrulama",
+                "Pasif Nmap Betikleri",
             ]
         } else {
             [
@@ -979,6 +1261,7 @@ impl App {
                 "HTTP Rate (1-5/s)",
                 "Timeout (secs)",
                 "TLS Verification",
+                "Passive Nmap Scripts",
             ]
         };
 
@@ -1026,6 +1309,18 @@ impl App {
             } else {
                 "ON (default)".into()
             },
+            if self.form.passive_scripts {
+                if tr {
+                    "AÇIK (http-title, ssl-cert, ssh2)"
+                } else {
+                    "ON (http-title, ssl-cert, ssh2)"
+                }
+                .into()
+            } else if tr {
+                "KAPALI (varsayılan)".into()
+            } else {
+                "OFF (default)".into()
+            },
         ];
 
         let mut lines = Vec::new();
@@ -1056,12 +1351,18 @@ impl App {
         }
         lines.push(Line::from(Span::styled(
             if tr {
-                "[↑/↓] Alan  [Enter] Düzenle/Değiştir  [s] Onay & Başlat"
+                "[↑/↓] Alan  [Enter] Düzenle  [p] Şablon  [w] Kaydet  [s] Başlat"
             } else {
-                "[↑/↓] Field [Enter] Edit/Toggle       [s] Confirm & Start"
+                "[↑/↓] Field [Enter] Edit     [p] Preset  [w] Save    [s] Start"
             },
             Style::default().fg(Color::DarkGray),
         )));
+        if let Some(msg) = &self.form.preset_msg {
+            lines.push(Line::from(Span::styled(
+                msg.as_str(),
+                Style::default().fg(Color::Green),
+            )));
+        }
 
         let form_block = Paragraph::new(lines)
             .block(Block::default().borders(Borders::ALL).title(if tr {
@@ -1400,6 +1701,7 @@ impl App {
                             tls,
                             product,
                             version,
+                            scripts,
                             ..
                         } => {
                             let m = match (method, tr) {
@@ -1418,6 +1720,9 @@ impl App {
                             out.push_str(&format!(
                                 "[SVC] {address}:{port} -> {name}{detail}{tls_s} [{m}]\n"
                             ));
+                            for s in scripts {
+                                out.push_str(&format!("      [script:{}] {}\n", s.id, s.output));
+                            }
                         }
                         _ => {}
                     }
@@ -1441,6 +1746,7 @@ impl App {
                             status,
                             classification,
                             location,
+                            security_info,
                             ..
                         } => {
                             out.push_str(&format!("[HTTP {status}] {url} ({classification})"));
@@ -1448,6 +1754,29 @@ impl App {
                                 out.push_str(&format!(" -> {loc}"));
                             }
                             out.push('\n');
+                            if let Some(info) = security_info {
+                                if !info.technologies.is_empty() {
+                                    out.push_str(&format!(
+                                        "      {}: {}\n",
+                                        if tr { "Teknoloji" } else { "Tech" },
+                                        info.technologies.join(", ")
+                                    ));
+                                }
+                                if !info.missing_headers.is_empty() {
+                                    out.push_str(&format!(
+                                        "      {}: {}\n",
+                                        if tr {
+                                            "Eksik başlık"
+                                        } else {
+                                            "Missing headers"
+                                        },
+                                        info.missing_headers.join(", ")
+                                    ));
+                                }
+                                for c in &info.cookie_issues {
+                                    out.push_str(&format!("      Cookie: {c}\n"));
+                                }
+                            }
                         }
                         Observation::DirectoryCandidate { url, status, .. } => {
                             out.push_str(&format!("[DIR  {status}] {url}\n"));
@@ -1478,16 +1807,22 @@ impl App {
                     let sev = display::severity_label(f.severity, self.lang);
                     let kev = if f.kev { " [KEV]" } else { "" };
                     let cvss = f.cvss.map(|c| format!(" CVSS {c:.1}")).unwrap_or_default();
+                    let epss = f
+                        .epss
+                        .map(|e| format!(" EPSS {:.1}%", e * 100.0))
+                        .unwrap_or_default();
                     let summary = if tr { &f.summary_tr } else { &f.summary_en };
                     out.push_str(&format!(
-                        "[{sev}] {}{kev}{cvss} | {} ({})\n  {} [{}]\n",
+                        "[{sev}] {}{kev}{cvss}{epss} | {} ({})\n  {} [{}]\n",
                         f.id,
                         f.target,
                         f.service,
                         summary,
                         display::finding_status_label(f.status, self.lang)
                     ));
-                    if f.backport_possible {
+                    if let Some(note) = &f.backport_note {
+                        out.push_str(&format!("  * {note}\n"));
+                    } else if f.backport_possible {
                         out.push_str(if tr {
                             "  ! Dağıtım backport yaması olabilir; doğrulama gerekir.\n"
                         } else {
@@ -1530,12 +1865,240 @@ impl App {
         }
     }
 
+    fn draw_cve(&self, frame: &mut Frame, area: Rect) {
+        let tr = self.lang.is_tr();
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+            .split(area);
+        let left = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Min(6),
+                Constraint::Length(7),
+            ])
+            .split(cols[0]);
+
+        let cursor = if self.cve_view.editing { "▌" } else { "" };
+        let q_text = if self.cve_view.query.is_empty() && !self.cve_view.editing {
+            if tr {
+                "Ara: ürün [sürüm], CPE veya CVE-ID ('/' veya Enter)"
+            } else {
+                "Search: product [ver], CPE or CVE-ID ('/' or Enter)"
+            }
+            .to_owned()
+        } else {
+            format!("{}{cursor}", self.cve_view.query)
+        };
+        let search_box = Paragraph::new(q_text).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(if tr { " CVE Sorgu " } else { " CVE Query " })
+                .border_style(if self.cve_view.editing {
+                    Style::default().fg(Color::Yellow)
+                } else {
+                    Style::default().fg(Color::Cyan)
+                }),
+        );
+        frame.render_widget(search_box, left[0]);
+
+        let items: Vec<ListItem> = self
+            .cve_view
+            .results
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let sev = display::severity_label(f.severity, self.lang);
+                let kev = if f.kev { " [KEV]" } else { "" };
+                let epss = f
+                    .epss
+                    .map(|e| format!(" {:.1}%", e * 100.0))
+                    .unwrap_or_default();
+                let line = format!("[{sev}] {}{kev}{epss}", f.id);
+                let style = if i == self.cve_view.selected {
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                ListItem::new(line).style(style)
+            })
+            .collect();
+        let results_list =
+            List::new(items).block(Block::default().borders(Borders::ALL).title(format!(
+                " {} ({}) ",
+                if tr { "Sonuçlar" } else { "Results" },
+                self.cve_view.results.len()
+            )));
+        frame.render_widget(results_list, left[1]);
+
+        let log_text = if self.cve_view.logs.is_empty() {
+            if tr {
+                "[u] NVD+KEV+EPSS+Debian Güncelle   [x] Yerel DB Sil"
+            } else {
+                "[u] Update NVD+KEV+EPSS+Debian     [x] Purge Local DB"
+            }
+            .to_owned()
+        } else {
+            let start = self.cve_view.logs.len().saturating_sub(5);
+            self.cve_view.logs[start..].join("\n")
+        };
+        let log_box = Paragraph::new(log_text)
+            .block(Block::default().borders(Borders::ALL).title(if tr {
+                " Güncelleme Günlüğü "
+            } else {
+                " Update Log "
+            }))
+            .wrap(Wrap { trim: false });
+        frame.render_widget(log_box, left[2]);
+
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(8), Constraint::Min(6)])
+            .split(cols[1]);
+
+        let st = &self.cve_status;
+        let db_mb = (st.nvd_db_size_bytes as f64) / (1024.0 * 1024.0);
+        let stats_text = if tr {
+            format!(
+                "Gömülü  : {} kayıt\nNVD DB  : {} CVE ({db_mb:.1} MiB)\nKEV     : {} kayıt\nEPSS    : {} skor\nDebian  : {} kayıt\nToplam  : {} benzersiz CVE",
+                st.bundled_entries,
+                st.nvd_cve_count,
+                st.kev_entries,
+                st.epss_count,
+                st.debian_fix_count,
+                st.effective_entries
+            )
+        } else {
+            format!(
+                "Bundled : {} entries\nNVD DB  : {} CVEs ({db_mb:.1} MiB)\nKEV     : {} entries\nEPSS    : {} scores\nDebian  : {} entries\nTotal   : {} unique CVEs",
+                st.bundled_entries,
+                st.nvd_cve_count,
+                st.kev_entries,
+                st.epss_count,
+                st.debian_fix_count,
+                st.effective_entries
+            )
+        };
+        let stats_box =
+            Paragraph::new(stats_text).block(Block::default().borders(Borders::ALL).title(if tr {
+                " Veritabanı Durumu "
+            } else {
+                " Database Status "
+            }));
+        frame.render_widget(stats_box, right[0]);
+
+        let detail_text = if let Some(f) = self.cve_view.results.get(self.cve_view.selected) {
+            let mut s = format!(
+                "{}\n{}: {}\nCVSS: {}  EPSS: {}  KEV: {}\n{}: {}\n\n{}\n",
+                f.id,
+                if tr { "Önem" } else { "Severity" },
+                display::severity_label(f.severity, self.lang),
+                f.cvss
+                    .map(|c| format!("{c:.1}"))
+                    .unwrap_or_else(|| "-".into()),
+                f.epss
+                    .map(|e| format!("{:.1}%", e * 100.0))
+                    .unwrap_or_else(|| "-".into()),
+                if f.kev { "EVET/YES" } else { "-" },
+                if tr { "Durum" } else { "Status" },
+                display::finding_status_label(f.status, self.lang),
+                if tr { &f.summary_tr } else { &f.summary_en }
+            );
+            if let Some(bn) = &f.backport_note {
+                s.push_str(&format!("\n* {bn}\n"));
+            }
+            if let Some(r) = &f.reference {
+                s.push_str(&format!("\nRef: {r}\n"));
+            }
+            s
+        } else if let Some(msg) = &self.cve_view.status_msg {
+            msg.clone()
+        } else if tr {
+            "Arama yaparak bir CVE seçin.".into()
+        } else {
+            "Search to inspect a CVE record.".into()
+        };
+        let detail_box = Paragraph::new(detail_text)
+            .block(Block::default().borders(Borders::ALL).title(if tr {
+                " CVE Detayı "
+            } else {
+                " CVE Detail "
+            }))
+            .wrap(Wrap { trim: false });
+        frame.render_widget(detail_box, right[1]);
+    }
+
+    fn draw_diff_modal(&self, frame: &mut Frame, area: Rect) {
+        let tr = self.lang.is_tr();
+        let popup = centered_rect(78, 70, area);
+        frame.render_widget(Clear, popup);
+        let body = match &self.history.diff_result {
+            Some(d) => display::render_scan_diff(d, self.lang),
+            None => {
+                if tr {
+                    "Karşılaştırma sonucu yok.".into()
+                } else {
+                    "No diff result available.".into()
+                }
+            }
+        };
+        let p = Paragraph::new(body)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(if tr {
+                        " Tarama Fark Analizi [Esc kapat] "
+                    } else {
+                        " Scan Diff [Esc close] "
+                    })
+                    .border_style(Style::default().fg(Color::Cyan)),
+            )
+            .wrap(Wrap { trim: false });
+        frame.render_widget(p, popup);
+    }
+
+    fn draw_cve_confirm_modal(&self, frame: &mut Frame, area: Rect, purge: bool) {
+        let tr = self.lang.is_tr();
+        let popup = centered_rect(64, 34, area);
+        frame.render_widget(Clear, popup);
+        let body = if purge {
+            if tr {
+                "Yerel NVD SQLite DB (cve.sqlite3) ve tüm ek CVE dosyaları silinecek.\n\n[Enter / E] Sil     [Esc / H] İptal"
+            } else {
+                "Local NVD SQLite DB (cve.sqlite3) and CVE overlays will be removed.\n\n[Enter / Y] Purge   [Esc / N] Cancel"
+            }
+        } else if tr {
+            "Son 5 yıl NVD 2.0, CISA KEV, EPSS ve Debian Security Tracker indirilecek.\n\n[Enter / E] Güncelle   [Esc / H] İptal"
+        } else {
+            "Last 5 years of NVD 2.0, CISA KEV, EPSS and Debian Security Tracker will be synced.\n\n[Enter / Y] Update     [Esc / N] Cancel"
+        };
+        let p = Paragraph::new(body)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(if purge {
+                        if tr { " CVE DB Sil " } else { " Purge CVE DB " }
+                    } else if tr {
+                        " CVE DB Güncelle "
+                    } else {
+                        " Update CVE DB "
+                    })
+                    .border_style(Style::default().fg(Color::Yellow)),
+            )
+            .wrap(Wrap { trim: false });
+        frame.render_widget(p, popup);
+    }
+
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
         let tr = self.lang.is_tr();
         let text = if tr {
-            " [1-4/Tab] Sekme  [r] Yenile  [l] TR/EN  [?] Yardım  [q] Çıkış"
+            " [1-5/Tab] Sekme  [r] Yenile  [l] TR/EN  [?] Yardım  [q] Çıkış"
         } else {
-            " [1-4/Tab] Tabs  [r] Refresh  [l] TR/EN  [?] Help  [q] Quit"
+            " [1-5/Tab] Tabs  [r] Refresh  [l] TR/EN  [?] Help  [q] Quit"
         };
         let footer = Paragraph::new(text).style(Style::default().fg(Color::DarkGray));
         frame.render_widget(footer, area);
@@ -1549,30 +2112,38 @@ impl App {
             "\
 Klavye Kısayolları
 ------------------
-1..4 / Tab    : Sekmeler arası geçiş
+1..5 / Tab    : Sekmeler arası geçiş
 r             : Sistem kontrolünü / geçmişi yenile
 l             : Dil değiştir (Türkçe / İngilizce)
 ↑ / ↓ (j / k) : Liste / form alanında gezin
 ← / → ([ / ]) : Seçenek değiştir / geçmiş alt sekmesi
 Enter         : Metin alanı düzenle / rapor aç
 s             : Geçerli form için tarama onayı aç
+p / w         : Kayıtlı şablon yükle / kaydet (Yeni Tarama)
 c             : Çalışan taramayı iptal et
-e             : Seçili raporu JSON olarak dışa aktar
+e / h / m     : Seçili raporu JSON / HTML / Markdown aktar
+n             : Seçili taramayı Yeni Tarama formuna yükle
+b / d         : Fark bazı seç / iki taramayı karşılaştır
+/ , u , x     : CVE ara / güncelle / temizle (5: CVE)
 ? / Esc       : Bu yardım penceresini aç/kapat
 q / Ctrl+C    : Çıkış (tarama varsa önce iptal ister)"
         } else {
             "\
 Keyboard Shortcuts
 ------------------
-1..4 / Tab    : Switch tabs
+1..5 / Tab    : Switch tabs
 r             : Refresh system check / history
 l             : Toggle language (Turkish / English)
 ↑ / ↓ (j / k) : Move through list / form fields
 ← / → ([ / ]) : Toggle option / history sub-tab
 Enter         : Edit text field / open report
 s             : Open scan confirmation modal
+p / w         : Cycle preset / save preset (New Scan)
 c             : Cancel running scan
-e             : Export selected report as JSON
+e / h / m     : Export selected report as JSON / HTML / MD
+n             : Load selected scan into New Scan form
+b / d         : Set diff baseline / compare two scans
+/ , u , x     : CVE search / update / purge (5: CVE)
 ? / Esc       : Toggle this help modal
 q / Ctrl+C    : Quit (cancels active scan first)"
         };
@@ -1749,6 +2320,8 @@ pub fn run(data_dir: PathBuf, lang: Lang) -> Result<(), (u8, String)> {
     let (doc_tx, mut doc_rx) = mpsc::unbounded_channel::<Result<DoctorReport, String>>();
     let (scan_tx, mut scan_rx) = mpsc::unbounded_channel::<ScanEvent>();
     let (scan_done_tx, mut scan_done_rx) = mpsc::unbounded_channel::<Result<u8, (u8, String)>>();
+    let (cve_log_tx, mut cve_log_rx) = mpsc::unbounded_channel::<String>();
+    let (cve_done_tx, mut cve_done_rx) = mpsc::unbounded_channel::<Result<(), String>>();
 
     let spawn_doctor = |app: &mut App, tx: mpsc::UnboundedSender<Result<DoctorReport, String>>| {
         app.doctor_loading = true;
@@ -1784,6 +2357,28 @@ pub fn run(data_dir: PathBuf, lang: Lang) -> Result<(), (u8, String)> {
                 app.live.logs.push(format!("[{code}] {msg}"));
             }
             refresh_history(&mut app);
+        }
+        while let Ok(msg) = cve_log_rx.try_recv() {
+            app.cve_view.logs.push(msg);
+        }
+        while let Ok(res) = cve_done_rx.try_recv() {
+            app.cve_view.updating = false;
+            app.cve_status = cve::status(&app.data_dir);
+            match res {
+                Ok(()) => {
+                    app.cve_view.logs.push(
+                        if app.lang.is_tr() {
+                            "[ ok ] Güncelleme tamamlandı"
+                        } else {
+                            "[ ok ] Update completed"
+                        }
+                        .into(),
+                    );
+                }
+                Err(err) => {
+                    app.cve_view.logs.push(format!("[err ] {err}"));
+                }
+            }
         }
 
         terminal
@@ -1860,6 +2455,91 @@ pub fn run(data_dir: PathBuf, lang: Lang) -> Result<(), (u8, String)> {
                         }
                     }
                 }
+                AppAction::ExportHtml(id, path) => {
+                    match load_single_report(&app.data_dir, &id)
+                        .and_then(|opt| opt.ok_or_else(|| "not found".to_owned()))
+                        .and_then(|rep| {
+                            let html = report_export::render_html(&rep, app.lang);
+                            report_export::export_text_noclobber(&html, &path)
+                                .map_err(|e| e.to_string())
+                        }) {
+                        Ok(()) => {
+                            app.history.status_msg = Some(format!("HTML: {}", path.display()));
+                        }
+                        Err(err) => app.history.status_msg = Some(err),
+                    }
+                }
+                AppAction::ExportMarkdown(id, path) => {
+                    match load_single_report(&app.data_dir, &id)
+                        .and_then(|opt| opt.ok_or_else(|| "not found".to_owned()))
+                        .and_then(|rep| {
+                            let md = report_export::render_markdown(&rep, app.lang);
+                            report_export::export_text_noclobber(&md, &path)
+                                .map_err(|e| e.to_string())
+                        }) {
+                        Ok(()) => {
+                            app.history.status_msg = Some(format!("MD: {}", path.display()));
+                        }
+                        Err(err) => app.history.status_msg = Some(err),
+                    }
+                }
+                AppAction::ComputeDiff(old_id, new_id) => {
+                    if let (Ok(Some(old_r)), Ok(Some(new_r))) = (
+                        load_single_report(&app.data_dir, &old_id),
+                        load_single_report(&app.data_dir, &new_id),
+                    ) {
+                        app.history.diff_result = Some(diff::diff_reports(&old_r, &new_r));
+                        app.modal = Modal::Diff;
+                    }
+                }
+                AppAction::SavePreset(preset) => match presets::save(&app.data_dir, preset.clone())
+                {
+                    Ok(()) => {
+                        app.presets = presets::list(&app.data_dir).unwrap_or_default();
+                        app.form.preset_msg = Some(format!(
+                            "{}: {}",
+                            if app.lang.is_tr() {
+                                "Şablon kaydedildi"
+                            } else {
+                                "Preset saved"
+                            },
+                            preset.name
+                        ));
+                    }
+                    Err(err) => app.form.preset_msg = Some(err),
+                },
+                AppAction::StartCveUpdate => {
+                    if !app.cve_view.updating {
+                        app.cve_view.updating = true;
+                        app.cve_view.logs.clear();
+                        let dir = app.data_dir.clone();
+                        let log_tx = cve_log_tx.clone();
+                        let done_tx = cve_done_tx.clone();
+                        rt.spawn_blocking(move || {
+                            let opts = UpdateOptions {
+                                source: UpdateSource::All,
+                                since_year: None,
+                                full: false,
+                            };
+                            let res = cve::run_update(&dir, &opts, |msg| {
+                                let _ = log_tx.send(msg.to_owned());
+                            })
+                            .map(|_| ());
+                            let _ = done_tx.send(res);
+                        });
+                    }
+                }
+                AppAction::RunCvePurge => match cve::purge(&app.data_dir) {
+                    Ok(summary) => {
+                        app.cve_status = cve::status(&app.data_dir);
+                        app.cve_view.logs.push(format!(
+                            "[ ok ] purged {} files ({} bytes)",
+                            summary.removed_files.len(),
+                            summary.freed_bytes
+                        ));
+                    }
+                    Err(err) => app.cve_view.logs.push(format!("[err ] {err}")),
+                },
             }
         }
         app.tick = app.tick.wrapping_add(1);

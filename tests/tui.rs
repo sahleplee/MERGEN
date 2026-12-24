@@ -122,6 +122,7 @@ fn sample_report() -> Report {
             version: Some("2.4.49".into()),
             extrainfo: None,
             cpes: vec!["cpe:/a:apache:http_server:2.4.49".into()],
+            scripts: vec![],
             evidence_id: "ev-1".into(),
         }],
         evidence: vec![],
@@ -132,9 +133,12 @@ fn sample_report() -> Report {
             matched_cpe: Some("cpe:/a:apache:http_server:2.4.49".into()),
             severity: Severity::High,
             cvss: Some(7.5),
+            epss: None,
+            epss_percentile: None,
             kev: true,
             status: FindingStatus::NeedsVerification,
             backport_possible: true,
+            backport_note: None,
             summary_tr: "Path traversal testi".into(),
             summary_en: "Path traversal test".into(),
             reference: None,
@@ -319,4 +323,44 @@ fn tui_form_validation_confirm_and_live_events() {
     );
     assert!(!app.live.running);
     assert_eq!(app.live.last_scan_id.as_deref(), Some("scan-live1"));
+}
+
+#[test]
+fn tui_cve_tab_search_and_diff_modal_render() {
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    let mut app = App::new(PathBuf::from("/tmp/mergen-test-data"), Lang::Tr);
+
+    // Switch to 5: CVE tab and search openssh 8.2p1.
+    app.handle_key(key(KeyCode::Char('5')));
+    assert_eq!(app.tab, Tab::Cve);
+    app.handle_key(key(KeyCode::Char('/')));
+    for ch in "openssh 8.2p1".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(!app.cve_view.results.is_empty());
+    terminal.draw(|f| app.draw(f)).unwrap();
+    let cve_screen = buffer_text(&terminal);
+    assert!(cve_screen.contains("CVE-2023-38408"), "{cve_screen}");
+    assert!(cve_screen.contains("Veritabanı Durumu"), "{cve_screen}");
+
+    // Render diff modal.
+    app.history.diff_result = Some(mergen::diff::ScanDiff {
+        old_scan_id: "scan-a".into(),
+        new_scan_id: "scan-b".into(),
+        has_changes: true,
+        added_ports: vec!["127.0.0.1:8080".into()],
+        removed_ports: vec![],
+        added_services: vec![],
+        removed_services: vec![],
+        changed_services: vec![],
+        added_directories: vec![],
+        removed_directories: vec![],
+        added_findings: vec![],
+        removed_findings: vec![],
+    });
+    app.modal = Modal::Diff;
+    terminal.draw(|f| app.draw(f)).unwrap();
+    let diff_screen = buffer_text(&terminal);
+    assert!(diff_screen.contains("127.0.0.1:8080"), "{diff_screen}");
 }

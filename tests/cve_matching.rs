@@ -402,3 +402,118 @@ printf '<nmaprun scanner=\"nmap\" version=\"7.991\"><host><address addr=\"127.0.
     assert!(!data.join("cve.sqlite3").exists());
     assert!(!data.join("cve-kev.json").exists());
 }
+
+#[test]
+fn epss_enrichment_and_debian_backport_refinement_work_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("history");
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+
+    // Import synthetic EPSS CSV.
+    let epss_path = root.path().join("epss.csv");
+    fs::write(
+        &epss_path,
+        "#model_version:v2026.06.15\ncve,epss,percentile\nCVE-2023-38408,0.875,0.992\nCVE-2020-15778,0.123,0.810\n",
+    )
+    .unwrap();
+    let epss_imp = Command::new(env!("CARGO_BIN_EXE_mergen"))
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["cve", "import"])
+        .arg(&epss_path)
+        .args(["--json"])
+        .output()
+        .unwrap();
+    assert_eq!(epss_imp.status.code(), Some(0), "{:?}", epss_imp);
+    let ev: Value = serde_json::from_slice(&epss_imp.stdout).unwrap();
+    assert_eq!(ev["kind"], "epss");
+    assert_eq!(ev["entries"], 2);
+
+    // Import synthetic Debian Security Tracker JSON:
+    // CVE-2023-38408 fixed in bullseye at 1:8.4p1-5+deb11u2.
+    let deb_path = root.path().join("debian.json");
+    fs::write(
+        &deb_path,
+        r#"{
+  "openssh": {
+    "CVE-2023-38408": {
+      "releases": {
+        "bullseye": {"status": "resolved", "fixed_version": "1:8.4p1-5+deb11u2"}
+      }
+    }
+  }
+}"#,
+    )
+    .unwrap();
+    let deb_imp = Command::new(env!("CARGO_BIN_EXE_mergen"))
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["cve", "import"])
+        .arg(&deb_path)
+        .args(["--json"])
+        .output()
+        .unwrap();
+    assert_eq!(deb_imp.status.code(), Some(0), "{:?}", deb_imp);
+    let dv: Value = serde_json::from_slice(&deb_imp.stdout).unwrap();
+    assert_eq!(dv["kind"], "debian_tracker");
+    assert_eq!(dv["entries"], 1);
+
+    // Scan two SSH ports:
+    // 2201: Debian-5+deb11u3 (patched >= deb11u2) -> CVE-2023-38408 becomes not_affected
+    // 2202: Debian-5+deb11u1 (older < deb11u2)   -> CVE-2023-38408 stays needs_verification
+    write_script(
+        &bin.join("rustscan"),
+        "if [ \"$1\" = \"--version\" ]; then printf 'rustscan 2.4.1\\n'; exit 0; fi\n\
+printf '127.0.0.1 -> [2201,2202]\\n'\n",
+    );
+    write_script(
+        &bin.join("nmap"),
+        "if [ \"$1\" = \"--version\" ]; then printf 'Nmap version 7.991 ( https://nmap.org )\\n'; exit 0; fi\n\
+printf '<nmaprun scanner=\"nmap\" version=\"7.991\"><host><address addr=\"127.0.0.1\" addrtype=\"ipv4\"/><ports><port protocol=\"tcp\" portid=\"2201\"><state state=\"open\"/><service name=\"ssh\" product=\"OpenSSH\" version=\"8.4p1\" extrainfo=\"Debian-5+deb11u3 protocol 2.0\" method=\"probed\"><cpe>cpe:/a:openbsd:openssh:8.4p1</cpe></service></port><port protocol=\"tcp\" portid=\"2202\"><state state=\"open\"/><service name=\"ssh\" product=\"OpenSSH\" version=\"8.4p1\" extrainfo=\"Debian-5+deb11u1 protocol 2.0\" method=\"probed\"><cpe>cpe:/a:openbsd:openssh:8.4p1</cpe></service></port></ports></host><runstats><finished exit=\"success\"/><hosts up=\"1\" down=\"0\" total=\"1\"/></runstats></nmaprun>\\n'\n",
+    );
+    let scan = Command::new(env!("CARGO_BIN_EXE_mergen"))
+        .arg("--data-dir")
+        .arg(&data)
+        .args([
+            "scan",
+            "127.0.0.1",
+            "--ports",
+            "2201,2202",
+            "--profile",
+            "quick",
+            "--yes",
+        ])
+        .env("PATH", &bin)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(scan.status.code(), Some(0), "{:?}", scan);
+    let scan_id = String::from_utf8_lossy(&scan.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("Tarama ID :").map(str::trim))
+        .expect("scan ID")
+        .to_owned();
+    let rep_out = Command::new(env!("CARGO_BIN_EXE_mergen"))
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["report", &scan_id, "--format", "json"])
+        .output()
+        .unwrap();
+    let rep: Value = serde_json::from_slice(&rep_out.stdout).unwrap();
+    let findings = rep["findings"].as_array().unwrap();
+    let f2201 = findings
+        .iter()
+        .find(|f| f["target"] == "127.0.0.1:2201" && f["id"] == "CVE-2023-38408")
+        .expect("2201 CVE-2023-38408");
+    assert_eq!(f2201["status"], "not_affected");
+    assert!((f2201["epss"].as_f64().unwrap() - 0.875).abs() < 0.001);
+    assert!(f2201["backport_note"].as_str().unwrap().contains("yamalı"));
+
+    let f2202 = findings
+        .iter()
+        .find(|f| f["target"] == "127.0.0.1:2202" && f["id"] == "CVE-2023-38408")
+        .expect("2202 CVE-2023-38408");
+    assert_eq!(f2202["status"], "needs_verification");
+    assert!(f2202["backport_note"].as_str().unwrap().contains("eski"));
+}

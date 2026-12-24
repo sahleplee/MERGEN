@@ -102,20 +102,25 @@ sh scripts/package-pilot.sh
 Parametre vermeden `mergen` (veya `mergen tui`) çalıştırmak tam ekran TUI'yi doğrudan **`1: Yeni Tarama`** sekmesinde açar (TTY gerektirir). Parametreli çağrılar CLI olarak çalışır.
 
 ```sh
-mergen                    # tam ekran TUI (1: Yeni Tarama)
-mergen cve status         # gömülü + isteğe bağlı NVD SQLite CVE & CISA KEV durumu
-mergen cve update         # isteğe bağlı NVD JSON 2.0 (son 5 yıl) + CISA KEV kur/güncelle
-mergen cve update --full  # 2002'den bugüne tüm NVD akışlarını kur/güncelle
+mergen                                     # tam ekran TUI (1: Yeni Tarama)
+mergen cve status                          # gömülü + SQLite NVD/KEV/EPSS/Debian durumu
+mergen cve update                          # son 5 yıl NVD 2.0 + KEV + EPSS + Debian kur/güncelle
+mergen cve update --source epss|debian|kev # tek kaynak güncelleme
 mergen cve lookup openssh 8.2p1
-mergen cve purge          # yerel NVD SQLite DB ve ek dosyaları temizle
+mergen cve purge                           # yerel SQLite DB ve ek dosyaları temizle
+mergen scans diff <eski-id> <yeni-id>      # iki tarama arası port/servis/dizin/CVE farkı
+mergen report <id> --format html --output rapor.html
+mergen presets save lab-web 127.0.0.1 --profile quick --passive-scripts
+mergen scan --preset lab-web --yes
+mergen scan --resume <scan-id> --yes       # yarıda kalan çok hedefli taramayı sürdür
 ```
 
-Sekmeler: `1: Yeni Tarama`, `2: Canlı Akış`, `3: Geçmiş` (`CVE Adayları` alt sekmesi dahil), `4: Sistem`. `l` tuşuyla TR/EN değiştirilir, `?` yardım açar, `q` çıkar. Nmap'in yalnız aktif probla (`probed`) doğruladığı sürüm/CPE kayıtları çevrimdışı gömülü katalog (37 kayıt) ve isteğe bağlı kurulan yerel SQLite NVD 2.0 veritabanıyla (`cve.sqlite3`) eşleştirilip `needs_verification`/`potential` CVE **adayı** (backport uyarılı) olarak raporlanır; tarama sırasında internete çıkılmaz. Standart CLI çıktıları TTY üzerinde renklidir (`NO_COLOR=1` ile kapatılabilir).
+Sekmeler: `1: Yeni Tarama`, `2: Canlı Akış`, `3: Geçmiş` (HTML/MD/JSON aktarma, tekrar çalıştırma, fark analizi), `4: Sistem`, `5: CVE` (arama, detay, güncelleme/silme). `l` tuşuyla TR/EN değiştirilir, `?` yardım açar, `q` çıkar. Nmap'in yalnız aktif probla (`probed`) doğruladığı sürüm/CPE kayıtları çevrimdışı gömülü katalog (37 kayıt) ve isteğe bağlı yerel SQLite veritabanıyla (`cve.sqlite3`, NVD 2.0 + KEV + EPSS + Debian backport) eşleştirilip raporlanır; tarama sırasında internete çıkılmaz. Native HTTP yanıtlarından ek istek yapılmadan güvenlik başlıkları, teknoloji başlıkları ve çerez bayrak eksiklikleri (değer saklanmadan) çıkarılır; `--passive-scripts` ile isteğe bağlı salt-okunur Nmap betikleri (`http-title,ssl-cert,ssh2-enum-algos`) eklenir.
 
 ## Geçmiş, raporlar ve dil desteği
 
 Terminal çıktıları varsayılan olarak okunabilir **Türkçe**dir. İngilizce için `--lang en` (veya `MERGEN_LANG=en`), makinece okunabilir JSON için global `--json` bayrağı kullanılır.
 
-`mergen scans list`, `mergen scans show <scan-id>` ve `mergen report <scan-id> --format json|text` saklanan raporları gösterir (`report` varsayılanı Schema 1 `json`'dur). Dosyaya dışa aktarma için `--output report.json` kullanılır; mevcut dosyanın üzerine yazılmaz. `--data-dir` özel veri dizinini seçer. Varsayılan `XDG_DATA_HOME/mergen`, yoksa `$HOME/.local/share/mergen` olur. Raporlar `schema_version: 1` kullanır; kanıt yolları veri dizinine görelidir.
+`mergen scans list`, `mergen scans show <scan-id>`, `mergen scans diff <eski> <yeni>` ve `mergen report <scan-id> --format json|text|html|md` saklanan raporları gösterir (`report` varsayılanı Schema 1 `json`'dur). Dosyaya dışa aktarma için `--output rapor.html` kullanılır; mevcut dosyanın üzerine yazılmaz. `--data-dir` özel veri dizinini seçer. Varsayılan `XDG_DATA_HOME/mergen`, yoksa `$HOME/.local/share/mergen` olur. Raporlar `schema_version: 1` kullanır; kanıt yolları veri dizinine görelidir.
 
 CLI ve kapsam kuralları [sözleşmelerde](docs/contracts.md), aşamalar [durum sayfasında](docs/status.md) açıklanır.

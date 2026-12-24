@@ -17,10 +17,12 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const NVD_FEED_BASE_URL: &str = "https://nvd.nist.gov/feeds/json/cve/2.0";
+pub const EPSS_CSV_GZ_URL: &str = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz";
+pub const DEBIAN_TRACKER_URL: &str = "https://security-tracker.debian.org/tracker/data/json";
 pub const NVD_MIN_YEAR: u16 = 2002;
 pub const LOCAL_DB_FILE: &str = "cve.sqlite3";
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const MAX_META_BYTES: u64 = 64 * 1024;
 const MAX_NVD_UNCOMPRESSED_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB safety cap
 const MAX_SUMMARY_CHARS: usize = 240;
@@ -32,8 +34,17 @@ pub struct DbStats {
     pub size_bytes: u64,
     pub cve_count: usize,
     pub range_count: usize,
+    pub epss_count: usize,
+    pub debian_fix_count: usize,
     pub feeds_synced: usize,
     pub last_updated: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DebianFixRow {
+    pub release: String,
+    pub status: String,
+    pub fixed_version: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -157,10 +168,46 @@ pub fn open_db(data_dir: &Path, create_if_missing: bool) -> Result<Option<Connec
                  );
                  CREATE INDEX IF NOT EXISTS idx_cpe_product ON cpe_ranges(product, vendor);
                  CREATE INDEX IF NOT EXISTS idx_cpe_cve_id ON cpe_ranges(cve_id);
-                 PRAGMA user_version = 1;
+                 CREATE TABLE IF NOT EXISTS epss_scores (
+                     cve_id TEXT PRIMARY KEY NOT NULL,
+                     epss REAL NOT NULL,
+                     percentile REAL NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS debian_fixes (
+                     cve_id TEXT NOT NULL,
+                     package TEXT NOT NULL,
+                     release TEXT NOT NULL,
+                     status TEXT NOT NULL,
+                     fixed_version TEXT,
+                     PRIMARY KEY (cve_id, package, release)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_debian_cve ON debian_fixes(cve_id, package);
+                 PRAGMA user_version = 2;
                  COMMIT;",
             )
             .map_err(|e| format!("cannot initialize CVE database schema: {e}"))?;
+        }
+        1 => {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS epss_scores (
+                     cve_id TEXT PRIMARY KEY NOT NULL,
+                     epss REAL NOT NULL,
+                     percentile REAL NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS debian_fixes (
+                     cve_id TEXT NOT NULL,
+                     package TEXT NOT NULL,
+                     release TEXT NOT NULL,
+                     status TEXT NOT NULL,
+                     fixed_version TEXT,
+                     PRIMARY KEY (cve_id, package, release)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_debian_cve ON debian_fixes(cve_id, package);
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )
+            .map_err(|e| format!("cannot migrate CVE database schema v1 -> v2: {e}"))?;
         }
         v if v == SCHEMA_VERSION => {}
         v => {
@@ -1072,6 +1119,8 @@ pub fn stats(data_dir: &Path) -> DbStats {
             size_bytes: 0,
             cve_count: 0,
             range_count: 0,
+            epss_count: 0,
+            debian_fix_count: 0,
             feeds_synced: 0,
             last_updated: None,
         };
@@ -1088,6 +1137,8 @@ pub fn stats(data_dir: &Path) -> DbStats {
             size_bytes,
             cve_count: 0,
             range_count: 0,
+            epss_count: 0,
+            debian_fix_count: 0,
             feeds_synced: 0,
             last_updated: None,
         };
@@ -1097,6 +1148,12 @@ pub fn stats(data_dir: &Path) -> DbStats {
         .unwrap_or(0);
     let range_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM cpe_ranges", [], |r| r.get(0))
+        .unwrap_or(0);
+    let epss_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM epss_scores", [], |r| r.get(0))
+        .unwrap_or(0);
+    let debian_fix_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM debian_fixes", [], |r| r.get(0))
         .unwrap_or(0);
     let feeds_synced: i64 = conn
         .query_row("SELECT COUNT(*) FROM feed_state", [], |r| r.get(0))
@@ -1113,9 +1170,385 @@ pub fn stats(data_dir: &Path) -> DbStats {
         size_bytes,
         cve_count: cve_count.max(0) as usize,
         range_count: range_count.max(0) as usize,
+        epss_count: epss_count.max(0) as usize,
+        debian_fix_count: debian_fix_count.max(0) as usize,
         feeds_synced: feeds_synced.max(0) as usize,
         last_updated,
     }
+}
+
+pub fn download_epss_gz(data_dir: &Path) -> Result<TempFileGuard, String> {
+    download_to_temp(data_dir, "epss-current.csv.gz", EPSS_CSV_GZ_URL, 120)
+}
+
+pub fn download_debian_tracker(data_dir: &Path) -> Result<TempFileGuard, String> {
+    download_to_temp(data_dir, "debian-tracker.json", DEBIAN_TRACKER_URL, 180)
+}
+
+fn download_to_temp(
+    data_dir: &Path,
+    label: &str,
+    url: &str,
+    max_time_secs: u32,
+) -> Result<TempFileGuard, String> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(data_dir)
+        .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
+    let tmp_path = data_dir.join(format!(".{label}-{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&tmp_path);
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp_path)
+        .map_err(|e| format!("cannot create {}: {e}", tmp_path.display()))?;
+    let guard = TempFileGuard {
+        path: tmp_path.clone(),
+    };
+    let output = Command::new("curl")
+        .args([
+            "-q",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--max-time",
+            &max_time_secs.to_string(),
+            "--proto",
+            "=https",
+            "-o",
+        ])
+        .arg(&tmp_path)
+        .arg(url)
+        .output()
+        .map_err(|e| format!("failed to run curl: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "failed to download {label}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(guard)
+}
+
+fn ingest_epss_into_tx<R: Read>(
+    tx: &Transaction<'_>,
+    reader: R,
+) -> Result<(usize, String), String> {
+    use std::io::BufRead;
+    let hashing = HashingReader::new(reader, MAX_NVD_UNCOMPRESSED_BYTES);
+    let mut buf = BufReader::with_capacity(64 * 1024, hashing);
+    tx.execute("DELETE FROM epss_scores", [])
+        .map_err(|e| format!("cannot clear epss_scores: {e}"))?;
+    let mut count = 0usize;
+    let mut line = String::new();
+    {
+        let mut stmt = tx
+            .prepare_cached(
+                "INSERT OR REPLACE INTO epss_scores (cve_id, epss, percentile) VALUES (?1, ?2, ?3)",
+            )
+            .map_err(|e| format!("cannot prepare epss insert: {e}"))?;
+        loop {
+            line.clear();
+            let n = buf
+                .read_line(&mut line)
+                .map_err(|e| format!("failed reading EPSS CSV stream: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("cve,") {
+                continue;
+            }
+            let mut parts = trimmed.split(',');
+            let (Some(id), Some(epss_s), Some(pct_s)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let upper = id.trim().to_ascii_uppercase();
+            if !upper.starts_with("CVE-") {
+                continue;
+            }
+            let (Ok(epss), Ok(pct)) = (epss_s.trim().parse::<f64>(), pct_s.trim().parse::<f64>())
+            else {
+                continue;
+            };
+            stmt.execute(params![upper, epss, pct])
+                .map_err(|e| format!("cannot insert EPSS score: {e}"))?;
+            count += 1;
+        }
+    }
+    let sha256 = buf
+        .into_inner()
+        .finish_hex()
+        .map_err(|e| format!("failed hashing EPSS stream: {e}"))?;
+    let updated_at = now_rfc3339();
+    tx.execute(
+        "INSERT INTO feed_state (feed_name, last_modified, sha256, cve_count, updated_at)
+         VALUES ('epss-current', ?1, ?2, ?3, ?1)
+         ON CONFLICT(feed_name) DO UPDATE SET
+             last_modified = excluded.last_modified,
+             sha256 = excluded.sha256,
+             cve_count = excluded.cve_count,
+             updated_at = excluded.updated_at",
+        params![&updated_at, &sha256, count as i64],
+    )
+    .map_err(|e| format!("cannot update EPSS feed_state: {e}"))?;
+    Ok((count, sha256))
+}
+
+pub fn ingest_epss_csv_file(data_dir: &Path, path: &Path) -> Result<(usize, String), String> {
+    let file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut conn = open_db(data_dir, true)?.expect("create_if_missing=true");
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("cannot start EPSS transaction: {e}"))?;
+    let res = ingest_epss_into_tx(&tx, file)?;
+    tx.commit()
+        .map_err(|e| format!("cannot commit EPSS transaction: {e}"))?;
+    Ok(res)
+}
+
+pub fn ingest_epss_gz_file(data_dir: &Path, gz_path: &Path) -> Result<(usize, String), String> {
+    let mut conn = open_db(data_dir, true)?.expect("create_if_missing=true");
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("cannot start EPSS transaction: {e}"))?;
+    let mut child = Command::new("gzip")
+        .args(["-dc"])
+        .arg(gz_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run gzip: {e}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "failed to capture gzip stdout".to_owned())?;
+    let res = ingest_epss_into_tx(&tx, stdout);
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("failed waiting for gzip: {e}"))?;
+    let ok = res?;
+    if !output.status.success() {
+        return Err(format!(
+            "gzip failed for {}: {}",
+            gz_path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    tx.commit()
+        .map_err(|e| format!("cannot commit EPSS transaction: {e}"))?;
+    Ok(ok)
+}
+
+pub fn load_epss_map(
+    data_dir: &Path,
+    cve_ids: &[String],
+) -> std::collections::HashMap<String, (f32, f32)> {
+    let mut out = std::collections::HashMap::new();
+    if cve_ids.is_empty() {
+        return out;
+    }
+    let Some(conn) = open_db(data_dir, false).ok().flatten() else {
+        return out;
+    };
+    let Ok(mut stmt) =
+        conn.prepare_cached("SELECT epss, percentile FROM epss_scores WHERE cve_id = ?1")
+    else {
+        return out;
+    };
+    for id in cve_ids {
+        let upper = id.trim().to_ascii_uppercase();
+        if let Ok(Some((epss, pct))) = stmt
+            .query_row(params![&upper], |r| {
+                Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?))
+            })
+            .optional()
+        {
+            out.insert(upper, (epss as f32, pct as f32));
+        }
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct DebianCveRecord {
+    #[serde(default)]
+    releases: std::collections::HashMap<String, DebianReleaseRecord>,
+}
+
+#[derive(Deserialize)]
+struct DebianReleaseRecord {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    fixed_version: Option<String>,
+}
+
+struct DebianRootSeed<'a, 'b> {
+    tx: &'a Transaction<'b>,
+    count: &'a mut usize,
+}
+
+impl<'de, 'a, 'b> DeserializeSeed<'de> for DebianRootSeed<'a, 'b> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: de::Deserializer<'de>,
+    {
+        deserializer.deserialize_map(DebianRootVisitor {
+            tx: self.tx,
+            count: self.count,
+        })
+    }
+}
+
+struct DebianRootVisitor<'a, 'b> {
+    tx: &'a Transaction<'b>,
+    count: &'a mut usize,
+}
+
+impl<'de, 'a, 'b> Visitor<'de> for DebianRootVisitor<'a, 'b> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Debian Security Tracker JSON object keyed by source package")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut stmt = self
+            .tx
+            .prepare_cached(
+                "INSERT OR REPLACE INTO debian_fixes (cve_id, package, release, status, fixed_version)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .map_err(de::Error::custom)?;
+        while let Some((pkg, cves)) =
+            map.next_entry::<String, std::collections::HashMap<String, DebianCveRecord>>()?
+        {
+            let pkg_lower = pkg.trim().to_ascii_lowercase();
+            for (cve_id, rec) in cves {
+                let id_upper = cve_id.trim().to_ascii_uppercase();
+                if !id_upper.starts_with("CVE-") {
+                    continue;
+                }
+                for (release, rel_rec) in rec.releases {
+                    let rel_lower = release.trim().to_ascii_lowercase();
+                    let status_lower = rel_rec.status.trim().to_ascii_lowercase();
+                    let fixed = rel_rec
+                        .fixed_version
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    stmt.execute(params![
+                        &id_upper,
+                        &pkg_lower,
+                        &rel_lower,
+                        &status_lower,
+                        fixed
+                    ])
+                    .map_err(de::Error::custom)?;
+                    *self.count += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn ingest_debian_into_tx<R: Read>(
+    tx: &Transaction<'_>,
+    reader: R,
+) -> Result<(usize, String), String> {
+    tx.execute("DELETE FROM debian_fixes", [])
+        .map_err(|e| format!("cannot clear debian_fixes: {e}"))?;
+    let mut hashing = HashingReader::new(
+        BufReader::with_capacity(64 * 1024, reader),
+        MAX_NVD_UNCOMPRESSED_BYTES,
+    );
+    let mut de = serde_json::Deserializer::from_reader(&mut hashing);
+    let mut count = 0usize;
+    DebianRootSeed {
+        tx,
+        count: &mut count,
+    }
+    .deserialize(&mut de)
+    .map_err(|e| format!("invalid Debian Security Tracker JSON: {e}"))?;
+    drop(de);
+    let sha256 = hashing
+        .finish_hex()
+        .map_err(|e| format!("failed hashing Debian tracker stream: {e}"))?;
+    let updated_at = now_rfc3339();
+    tx.execute(
+        "INSERT INTO feed_state (feed_name, last_modified, sha256, cve_count, updated_at)
+         VALUES ('debian-tracker', ?1, ?2, ?3, ?1)
+         ON CONFLICT(feed_name) DO UPDATE SET
+             last_modified = excluded.last_modified,
+             sha256 = excluded.sha256,
+             cve_count = excluded.cve_count,
+             updated_at = excluded.updated_at",
+        params![&updated_at, &sha256, count as i64],
+    )
+    .map_err(|e| format!("cannot update Debian tracker feed_state: {e}"))?;
+    Ok((count, sha256))
+}
+
+pub fn ingest_debian_tracker_file(data_dir: &Path, path: &Path) -> Result<(usize, String), String> {
+    let file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut conn = open_db(data_dir, true)?.expect("create_if_missing=true");
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("cannot start Debian tracker transaction: {e}"))?;
+    let res = ingest_debian_into_tx(&tx, file)?;
+    tx.commit()
+        .map_err(|e| format!("cannot commit Debian tracker transaction: {e}"))?;
+    Ok(res)
+}
+
+pub fn query_debian_fixes(data_dir: &Path, cve_id: &str, packages: &[String]) -> Vec<DebianFixRow> {
+    if packages.is_empty() {
+        return Vec::new();
+    }
+    let Some(conn) = open_db(data_dir, false).ok().flatten() else {
+        return Vec::new();
+    };
+    let placeholders = (2..=packages.len() + 1)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT release, status, fixed_version
+         FROM debian_fixes
+         WHERE cve_id = ?1 AND package IN ({placeholders})"
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return Vec::new();
+    };
+    let upper = cve_id.trim().to_ascii_uppercase();
+    let mut args: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(packages.len() + 1);
+    args.push(&upper);
+    for p in packages {
+        args.push(p);
+    }
+    let Ok(rows) = stmt.query_map(args.as_slice(), |row| {
+        Ok(DebianFixRow {
+            release: row.get(0)?,
+            status: row.get(1)?,
+            fixed_version: row.get(2)?,
+        })
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
 }
 
 pub fn purge(data_dir: &Path) -> Result<PurgeSummary, String> {

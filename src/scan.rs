@@ -98,9 +98,91 @@ pub struct ScanOptions {
     pub ports: BTreeSet<u16>,
     pub timeout: Duration,
     pub insecure_tls: bool,
+    pub passive_scripts: bool,
+    pub resume_scan_id: Option<String>,
     pub http_rate: u32,
     pub wordlist: Option<PathBuf>,
     pub data_directory: PathBuf,
+}
+
+/// Returns network targets whose discovery (and Nmap service detection, if any open ports were found)
+/// already finished with `TaskStatus::Succeeded`.
+pub fn completed_network_targets(report: &Report) -> BTreeSet<Ipv4Addr> {
+    let mut completed = BTreeSet::new();
+    for &target in &report.scan.scope.network {
+        let target_str = target.to_string();
+        let disc_ok = report
+            .tasks
+            .iter()
+            .filter(|t| t.module == "rustscan_port_discovery" && t.target == target_str)
+            .any(|t| matches!(t.status, TaskStatus::Succeeded));
+        if !disc_ok {
+            continue;
+        }
+        let has_open_ports = report.observations.iter().any(|o| {
+            matches!(
+                o,
+                crate::model::Observation::OpenTcpPort { address, .. } if *address == target
+            )
+        });
+        if !has_open_ports {
+            completed.insert(target);
+            continue;
+        }
+        let nmap_tasks: Vec<_> = report
+            .tasks
+            .iter()
+            .filter(|t| t.module == "nmap_service_detection" && t.target == target_str)
+            .collect();
+        if !nmap_tasks.is_empty()
+            && nmap_tasks
+                .iter()
+                .all(|t| matches!(t.status, TaskStatus::Succeeded))
+        {
+            completed.insert(target);
+        }
+    }
+    completed
+}
+
+fn prune_incomplete_targets(report: &mut Report, completed: &BTreeSet<Ipv4Addr>, data_dir: &Path) {
+    let completed_strs: BTreeSet<String> = completed.iter().map(|ip| ip.to_string()).collect();
+    let mut pruned_task_ids = BTreeSet::new();
+    report.tasks.retain(|t| {
+        if matches!(
+            t.module.as_str(),
+            "rustscan_port_discovery" | "nmap_service_detection"
+        ) && !completed_strs.contains(&t.target)
+        {
+            pruned_task_ids.insert(t.id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if pruned_task_ids.is_empty() {
+        return;
+    }
+    let mut pruned_ev_ids = BTreeSet::new();
+    report.evidence.retain(|ev| {
+        if pruned_task_ids.contains(&ev.task_id) {
+            pruned_ev_ids.insert(ev.id.clone());
+            let _ = fs::remove_file(data_dir.join(&ev.path));
+            false
+        } else {
+            true
+        }
+    });
+    report.observations.retain(|obs| {
+        let ev = match obs {
+            crate::model::Observation::OpenTcpPort { evidence_id, .. }
+            | crate::model::Observation::Service { evidence_id, .. }
+            | crate::model::Observation::DnsResolution { evidence_id, .. }
+            | crate::model::Observation::HttpResponse { evidence_id, .. }
+            | crate::model::Observation::DirectoryCandidate { evidence_id, .. } => evidence_id,
+        };
+        !pruned_ev_ids.contains(ev)
+    });
 }
 
 pub fn validate(options: &ScanOptions) -> Result<(), String> {
@@ -231,50 +313,79 @@ async fn execute_confirmed(
                 "unsupported Nmap version; no target scan was started".to_owned(),
             )
         })?;
-    let artifact_tempdir = Builder::new()
-        .prefix("scan-")
-        .tempdir_in(&options.data_directory)
-        .map_err(|error| (1, error.to_string()))?;
-    let artifact_dir = artifact_tempdir.path().to_owned();
-    let id = artifact_dir
-        .file_name()
-        .expect("temporary directory basename")
-        .to_string_lossy()
-        .into_owned();
-    let mut limits = options.profile.limits();
+    let (mut report, id, artifact_dir, completed_targets) =
+        if let Some(resume_id) = options.resume_scan_id.as_deref() {
+            let mut prev = store
+                .load(resume_id)
+                .map_err(storage_error)?
+                .ok_or_else(|| (2, format!("scan ID {resume_id:?} was not found")))?;
+            if matches!(prev.scan.status, ScanStatus::Completed) {
+                return Err((2, format!("scan {resume_id:?} is already completed")));
+            }
+            let completed = completed_network_targets(&prev);
+            prune_incomplete_targets(&mut prev, &completed, &options.data_directory);
+            prev.scan.status = ScanStatus::Running;
+            prev.scan.finished_at = None;
+            let dir = options.data_directory.join(resume_id);
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .map_err(|e| (1, e.to_string()))?;
+            store.save(&prev).map_err(storage_error)?;
+            (prev, resume_id.to_owned(), dir, completed)
+        } else {
+            let artifact_tempdir = Builder::new()
+                .prefix("scan-")
+                .tempdir_in(&options.data_directory)
+                .map_err(|error| (1, error.to_string()))?;
+            let artifact_dir = artifact_tempdir.path().to_owned();
+            let id = artifact_dir
+                .file_name()
+                .expect("temporary directory basename")
+                .to_string_lossy()
+                .into_owned();
+            let mut limits = options.profile.limits();
+            let timeout = u32::try_from(options.timeout.as_secs()).unwrap_or(u32::MAX);
+            limits.port_discovery_seconds = limits.port_discovery_seconds.min(timeout);
+            limits.service_detection_seconds = limits.service_detection_seconds.min(timeout);
+            limits.http_requests_per_second = options.http_rate;
+            limits.directory_seconds = limits.directory_seconds.min(timeout);
+            let report = Report {
+                schema_version: REPORT_SCHEMA_VERSION,
+                scan: Scan {
+                    id: id.clone(),
+                    modules: vec![
+                        "rustscan_port_discovery".into(),
+                        "nmap_service_detection".into(),
+                    ],
+                    scope: options.scope.clone(),
+                    profile: options.profile,
+                    limits,
+                    insecure_tls: options.insecure_tls,
+                    status: ScanStatus::Running,
+                    started_at: timestamp()?,
+                    finished_at: None,
+                },
+                tasks: vec![],
+                observations: vec![],
+                evidence: vec![],
+                findings: vec![],
+            };
+            store.save(&report).map_err(storage_error)?;
+            let _ = artifact_tempdir.keep();
+            (report, id, artifact_dir, BTreeSet::new())
+        };
     let timeout = u32::try_from(options.timeout.as_secs()).unwrap_or(u32::MAX);
-    limits.port_discovery_seconds = limits.port_discovery_seconds.min(timeout);
-    limits.service_detection_seconds = limits.service_detection_seconds.min(timeout);
-    limits.http_requests_per_second = options.http_rate;
-    limits.directory_seconds = limits.directory_seconds.min(timeout);
+    let _ = &id;
     let discovery_ports = discovery_ports(options.profile, &options.ports);
-    let targets: Vec<_> = options.scope.network.iter().copied().collect();
-    let mut report = Report {
-        schema_version: REPORT_SCHEMA_VERSION,
-        scan: Scan {
-            id: id.clone(),
-            modules: vec![
-                "rustscan_port_discovery".into(),
-                "nmap_service_detection".into(),
-            ],
-            scope: options.scope,
-            profile: options.profile,
-            limits,
-            insecure_tls: options.insecure_tls,
-            status: ScanStatus::Running,
-            started_at: timestamp()?,
-            finished_at: None,
-        },
-        tasks: vec![],
-        observations: vec![],
-        evidence: vec![],
-        findings: vec![],
-    };
-    store.save(&report).map_err(storage_error)?;
-    let _ = artifact_tempdir.keep();
+    let targets: Vec<_> = report.scan.scope.network.iter().copied().collect();
     let result: Result<Vec<u8>, ScanError> = async {
     let mut codes = Vec::new();
     'targets: for target in targets {
+        if completed_targets.contains(&target) {
+            continue;
+        }
         if *cancel.borrow() {
             codes.push(130);
             break;
@@ -359,7 +470,7 @@ async fn execute_confirmed(
                 &artifact_dir,
                 Stage {
                     program: &nmap_program,
-                    args: nmap_args(target, ports),
+                    args: nmap_args(target, ports, options.passive_scripts),
                     version: &nmap_version,
                     target: target.to_string(),
                     label: &nmap_label,
@@ -867,12 +978,17 @@ pub(crate) async fn tool_version(
     fs::read(outcome.stdout.path).map_err(|error| (1, error.to_string()))
 }
 
-fn nmap_args(target: Ipv4Addr, ports: &BTreeSet<u16>) -> Vec<OsString> {
+fn nmap_args(target: Ipv4Addr, ports: &BTreeSet<u16>, passive_scripts: bool) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-sT", "-Pn", "-n", "-sV", "--version-light", "-p"]
         .into_iter()
         .map(OsString::from)
         .collect();
     args.push(rustscan::port_ranges(ports).into());
+    if passive_scripts {
+        args.push(OsString::from(
+            "--script=http-title,ssl-cert,ssh2-enum-algos",
+        ));
+    }
     args.extend([
         OsString::from("-oX"),
         OsString::from("-"),
@@ -1093,5 +1209,101 @@ mod tests {
         }
         let all_ports = (1..=u16::MAX).collect();
         assert_eq!(service_batches(&all_ports).len(), 1);
+    }
+
+    #[test]
+    fn nmap_args_adds_passive_scripts_only_when_requested() {
+        let mut ports = BTreeSet::new();
+        ports.insert(443);
+        let default_args: Vec<_> = super::nmap_args(std::net::Ipv4Addr::LOCALHOST, &ports, false)
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        assert!(!default_args.iter().any(|a| a.starts_with("--script")));
+        let script_args: Vec<_> = super::nmap_args(std::net::Ipv4Addr::LOCALHOST, &ports, true)
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        assert!(
+            script_args
+                .iter()
+                .any(|a| a == "--script=http-title,ssl-cert,ssh2-enum-algos")
+        );
+    }
+
+    #[test]
+    fn completed_network_targets_skips_only_finished_targets() {
+        use crate::{
+            model::{Observation, Profile, Report, Scan, ScanStatus, Task, TaskStatus},
+            scope::Scope,
+        };
+        let ip1: std::net::Ipv4Addr = "192.0.2.10".parse().unwrap();
+        let ip2: std::net::Ipv4Addr = "192.0.2.11".parse().unwrap();
+        let scope = Scope::parse(None, Some("allow = [\"192.0.2.10\", \"192.0.2.11\"]")).unwrap();
+        let report = Report {
+            schema_version: 1,
+            scan: Scan {
+                id: "scan-res".into(),
+                modules: vec![],
+                scope,
+                profile: Profile::Quick,
+                limits: Profile::Quick.limits(),
+                insecure_tls: false,
+                status: ScanStatus::Partial,
+                started_at: "2026-12-24T00:00:00Z".into(),
+                finished_at: None,
+            },
+            tasks: vec![
+                Task {
+                    id: "t1".into(),
+                    module: "rustscan_port_discovery".into(),
+                    target: "192.0.2.10".into(),
+                    dependencies: vec![],
+                    reason: "".into(),
+                    source_evidence_ids: vec![],
+                    status: TaskStatus::Succeeded,
+                    detail: None,
+                    started_at: None,
+                    finished_at: None,
+                    execution: None,
+                },
+                Task {
+                    id: "t2".into(),
+                    module: "nmap_service_detection".into(),
+                    target: "192.0.2.10".into(),
+                    dependencies: vec![],
+                    reason: "".into(),
+                    source_evidence_ids: vec![],
+                    status: TaskStatus::Succeeded,
+                    detail: None,
+                    started_at: None,
+                    finished_at: None,
+                    execution: None,
+                },
+                Task {
+                    id: "t3".into(),
+                    module: "rustscan_port_discovery".into(),
+                    target: "192.0.2.11".into(),
+                    dependencies: vec![],
+                    reason: "".into(),
+                    source_evidence_ids: vec![],
+                    status: TaskStatus::Failed,
+                    detail: None,
+                    started_at: None,
+                    finished_at: None,
+                    execution: None,
+                },
+            ],
+            observations: vec![Observation::OpenTcpPort {
+                address: ip1,
+                port: std::num::NonZeroU16::new(22).unwrap(),
+                evidence_id: "e1".into(),
+            }],
+            evidence: vec![],
+            findings: vec![],
+        };
+        let done = super::completed_network_targets(&report);
+        assert!(done.contains(&ip1));
+        assert!(!done.contains(&ip2));
     }
 }

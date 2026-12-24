@@ -1,10 +1,12 @@
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use mergen::{
-    cve,
+    cve, diff,
     display::{self, Lang},
     doctor,
     model::Profile,
+    presets::{self, Preset},
     report::{export_json, write_json},
+    report_export,
     scan::{self, ScanOptions},
     scope::Scope,
     setup::{self, SetupOptions},
@@ -13,11 +15,10 @@ use mergen::{
 };
 use serde_json::json;
 use std::{
-    env,
-    fs::{self, OpenOptions},
+    env, fs,
     io::{self, IsTerminal, Write},
     num::NonZeroU16,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -67,14 +68,20 @@ enum Command {
     /// Belirlenen kapsam içinde keşif taraması çalıştırır veya planı önizler.
     Scan {
         /// Kapsam allow listesine eklenecek hedef (IPv4, CIDR, hostname veya HTTP(S) URL).
-        #[arg(required_unless_present = "scope")]
+        #[arg(required_unless_present_any = ["scope", "preset", "resume"])]
         target: Option<String>,
         /// Çoklu hedef ve hariç tutma kurallarını içeren TOML kapsam dosyası.
         #[arg(long)]
         scope: Option<PathBuf>,
+        /// Kayıtlı bir tarama şablonunu (`mergen presets`) kullanır.
+        #[arg(long)]
+        preset: Option<String>,
+        /// Yarıda kalan veya kısmi biten bir taramayı tamamlanan hedefleri atlayarak sürdürür.
+        #[arg(long)]
+        resume: Option<String>,
         /// Tarama profili: quick (ilk 1.000 port) veya standard (tüm TCP + dizin keşfi).
-        #[arg(long, value_enum, default_value = "standard")]
-        profile: Profile,
+        #[arg(long, value_enum)]
+        profile: Option<Profile>,
         /// Etkileşimsiz onay verir; kapsamı genişletmez.
         #[arg(long)]
         yes: bool,
@@ -84,6 +91,9 @@ enum Command {
         /// Kendinden imzalı laboratuvar TLS sertifikaları için doğrulamayı kapatır.
         #[arg(long)]
         insecure_tls: bool,
+        /// Yalnız pasif/bilgi amaçlı Nmap betiklerini çalıştırır (http-title, ssl-cert, ssh2-enum-algos).
+        #[arg(long)]
+        passive_scripts: bool,
         /// RustScan TCP keşif port kümesini değiştirir (virgülle ayrılmış).
         #[arg(long, value_delimiter = ',')]
         ports: Vec<NonZeroU16>,
@@ -97,12 +107,17 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1800))]
         task_timeout: Option<u32>,
     },
+    /// Kayıtlı tarama şablonlarını (preset) yönetir.
+    Presets {
+        #[command(subcommand)]
+        command: PresetsCommand,
+    },
     /// Kayıtlı tarama geçmişini listeler veya bir taramanın özetini gösterir.
     Scans {
         #[command(subcommand)]
         command: ScansCommand,
     },
-    /// Saklanan tarama raporunu JSON veya okunabilir metin olarak dışa aktarır.
+    /// Saklanan tarama raporunu JSON, metin, HTML veya Markdown olarak dışa aktarır.
     Report {
         /// Gösterilecek veya dışa aktarılacak tarama ID'si.
         scan_id: String,
@@ -120,6 +135,8 @@ enum CveSourceArg {
     All,
     Nvd,
     Kev,
+    Epss,
+    Debian,
 }
 
 #[derive(Subcommand)]
@@ -168,6 +185,38 @@ enum CveCommand {
 }
 
 #[derive(Subcommand)]
+enum PresetsCommand {
+    /// Kayıtlı tarama şablonlarını listeler.
+    List,
+    /// Yeni bir tarama şablonu kaydeder (aynı isim varsa günceller).
+    Save {
+        /// Şablon adı (harf, rakam, '.', '_', '-').
+        name: String,
+        /// Hedef (IPv4, CIDR, hostname veya HTTP(S) URL).
+        target: String,
+        #[arg(long, value_enum, default_value = "standard")]
+        profile: Profile,
+        #[arg(long, value_delimiter = ',')]
+        ports: Vec<NonZeroU16>,
+        #[arg(long)]
+        wordlist: Option<PathBuf>,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=5))]
+        http_rate: Option<u32>,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1800))]
+        task_timeout: Option<u32>,
+        #[arg(long)]
+        insecure_tls: bool,
+        #[arg(long)]
+        passive_scripts: bool,
+    },
+    /// Kayıtlı bir tarama şablonunu siler.
+    Delete {
+        /// Silinecek şablon adı.
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum ScansCommand {
     /// Kayıtlı taramaları listeler.
     List,
@@ -176,12 +225,22 @@ enum ScansCommand {
         /// Gösterilecek tarama ID'si.
         scan_id: String,
     },
+    /// İki tarama arasındaki port, servis, dizin ve CVE farklarını gösterir.
+    Diff {
+        /// Eski (referans) tarama ID'si.
+        old_scan_id: String,
+        /// Yeni tarama ID'si.
+        new_scan_id: String,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Format {
     Json,
     Text,
+    Html,
+    #[value(alias = "markdown")]
+    Md,
 }
 
 pub fn run_cli() -> ExitCode {
@@ -303,6 +362,8 @@ fn run(
                             CveSourceArg::All => cve::UpdateSource::All,
                             CveSourceArg::Nvd => cve::UpdateSource::Nvd,
                             CveSourceArg::Kev => cve::UpdateSource::Kev,
+                            CveSourceArg::Epss => cve::UpdateSource::Epss,
+                            CveSourceArg::Debian => cve::UpdateSource::Debian,
                         },
                         since_year: since,
                         full,
@@ -429,30 +490,119 @@ fn run(
         Command::Scan {
             target,
             scope,
+            preset,
+            resume,
             profile,
             dry_run,
             insecure_tls,
+            passive_scripts,
             mut ports,
             wordlist,
             http_rate,
             task_timeout,
             yes,
         } => {
-            let scope_toml = scope.map(fs::read_to_string).transpose().map_err(|error| {
-                (
-                    2,
-                    if tr {
-                        format!("kapsam dosyası okunamadı: {error}")
-                    } else {
-                        format!("cannot read scope file: {error}")
-                    },
+            let loaded_preset = if let Some(preset_name) = preset.as_deref() {
+                let data_directory = history_directory(data_dir.clone(), lang)?;
+                Some(
+                    presets::get(&data_directory, preset_name)
+                        .map_err(|e| (2, e))?
+                        .ok_or_else(|| {
+                            (
+                                2,
+                                if tr {
+                                    format!("'{preset_name}' şablonu bulunamadı")
+                                } else {
+                                    format!("preset '{preset_name}' was not found")
+                                },
+                            )
+                        })?,
                 )
-            })?;
-            let scope = Scope::parse(target.as_deref(), scope_toml.as_deref())
-                .map_err(|error| (2, error.to_string()))?;
+            } else {
+                None
+            };
+
+            let resume_report = if let Some(ref resume_id) = resume {
+                let store = open_history(data_dir.clone(), lang)?;
+                let rep = store.load(resume_id).map_err(runtime)?.ok_or_else(|| {
+                    (
+                        2,
+                        if tr {
+                            format!("{resume_id:?} tarama ID'si bulunamadı")
+                        } else {
+                            format!("scan ID {resume_id:?} was not found")
+                        },
+                    )
+                })?;
+                if matches!(rep.scan.status, mergen::model::ScanStatus::Completed) {
+                    return Err((
+                        2,
+                        if tr {
+                            format!("{resume_id:?} taraması zaten tamamlandı")
+                        } else {
+                            format!("scan {resume_id:?} is already completed")
+                        },
+                    ));
+                }
+                Some(rep)
+            } else {
+                None
+            };
+
+            let effective_profile = profile
+                .or_else(|| loaded_preset.as_ref().map(|p| p.profile))
+                .or_else(|| resume_report.as_ref().map(|r| r.scan.profile))
+                .unwrap_or(Profile::Standard);
+            let effective_insecure_tls = insecure_tls
+                || loaded_preset.as_ref().is_some_and(|p| p.insecure_tls)
+                || resume_report.as_ref().is_some_and(|r| r.scan.insecure_tls);
+            let effective_passive_scripts =
+                passive_scripts || loaded_preset.as_ref().is_some_and(|p| p.passive_scripts);
+            let effective_wordlist =
+                wordlist.or_else(|| loaded_preset.as_ref().and_then(|p| p.wordlist.clone()));
+            let effective_http_rate = http_rate
+                .or_else(|| loaded_preset.as_ref().and_then(|p| p.http_rate))
+                .or_else(|| {
+                    resume_report
+                        .as_ref()
+                        .map(|r| r.scan.limits.http_requests_per_second)
+                });
+            let effective_task_timeout = task_timeout
+                .or_else(|| loaded_preset.as_ref().and_then(|p| p.task_timeout))
+                .or_else(|| {
+                    resume_report
+                        .as_ref()
+                        .map(|r| r.scan.limits.port_discovery_seconds)
+                });
+
+            if ports.is_empty()
+                && let Some(p) = &loaded_preset
+            {
+                ports = p.ports.iter().filter_map(|&n| NonZeroU16::new(n)).collect();
+            }
+
+            let scope = if let Some(rep) = &resume_report {
+                rep.scan.scope.clone()
+            } else {
+                let effective_target = target
+                    .as_deref()
+                    .or_else(|| loaded_preset.as_ref().map(|p| p.target.as_str()));
+                let scope_toml = scope.map(fs::read_to_string).transpose().map_err(|error| {
+                    (
+                        2,
+                        if tr {
+                            format!("kapsam dosyası okunamadı: {error}")
+                        } else {
+                            format!("cannot read scope file: {error}")
+                        },
+                    )
+                })?;
+                Scope::parse(effective_target, scope_toml.as_deref())
+                    .map_err(|error| (2, error.to_string()))?
+            };
             ports.sort_unstable();
             ports.dedup();
-            if let Some(path) = &wordlist {
+            if let Some(path) = &effective_wordlist {
                 let is_file = fs::metadata(path).is_ok_and(|metadata| metadata.is_file());
                 if !is_file {
                     return Err((
@@ -465,11 +615,11 @@ fn run(
                     ));
                 }
             }
-            let mut limits = profile.limits();
-            if let Some(rate) = http_rate {
+            let mut limits = effective_profile.limits();
+            if let Some(rate) = effective_http_rate {
                 limits.http_requests_per_second = rate;
             }
-            if let Some(timeout) = task_timeout {
+            if let Some(timeout) = effective_task_timeout {
                 limits.port_discovery_seconds = limits.port_discovery_seconds.min(timeout);
                 limits.service_detection_seconds = limits.service_detection_seconds.min(timeout);
                 limits.directory_seconds = limits.directory_seconds.min(timeout);
@@ -478,14 +628,16 @@ fn run(
                 let data_directory = history_directory(data_dir, lang)?;
                 let options = ScanOptions {
                     scope,
-                    profile,
+                    profile: effective_profile,
                     ports: ports.iter().map(|port| port.get()).collect(),
                     timeout: std::time::Duration::from_secs(u64::from(
-                        task_timeout.unwrap_or(limits.port_discovery_seconds),
+                        effective_task_timeout.unwrap_or(limits.port_discovery_seconds),
                     )),
-                    insecure_tls,
+                    insecure_tls: effective_insecure_tls,
+                    passive_scripts: effective_passive_scripts,
+                    resume_scan_id: resume,
                     http_rate: limits.http_requests_per_second,
-                    wordlist: wordlist.clone(),
+                    wordlist: effective_wordlist.clone(),
                     data_directory: data_directory.clone(),
                 };
                 scan::validate(&options).map_err(|error| (2, error))?;
@@ -493,10 +645,10 @@ fn run(
                     "{}",
                     display::render_scan_confirmation(
                         &options.scope,
-                        profile,
+                        effective_profile,
                         options.timeout.as_secs().min(1800),
                         options.http_rate,
-                        insecure_tls,
+                        effective_insecure_tls,
                         options.wordlist.as_deref(),
                         lang,
                     )
@@ -554,31 +706,33 @@ fn run(
                     Err(error) => Err(error),
                 };
             }
-            let effective_ports =
-                scan::discovery_ports(profile, &ports.iter().map(|port| port.get()).collect());
+            let effective_ports = scan::discovery_ports(
+                effective_profile,
+                &ports.iter().map(|port| port.get()).collect(),
+            );
             if !json {
                 print!(
                     "{}",
                     display::render_dry_run(
                         &scope,
-                        profile,
+                        effective_profile,
                         &limits,
                         effective_ports.len(),
-                        insecure_tls,
-                        wordlist.as_deref(),
+                        effective_insecure_tls,
+                        effective_wordlist.as_deref(),
                         lang,
                     )
                 );
                 return Ok(());
             }
             let execution_available = (!scope.network.is_empty() || ports.is_empty())
-                && (!matches!(profile, Profile::Quick) || wordlist.is_none());
+                && (!matches!(effective_profile, Profile::Quick) || effective_wordlist.is_none());
             let mut available_modules = Vec::new();
             if !scope.network.is_empty() {
                 available_modules.extend(["rustscan_port_discovery", "nmap_service_detection"]);
             }
             available_modules.extend(["dns_preparation", "http_verification"]);
-            if matches!(profile, Profile::Standard) {
+            if matches!(effective_profile, Profile::Standard) {
                 available_modules.push("directory_discovery");
             }
             let preview_argv: Vec<_> = scope
@@ -589,11 +743,12 @@ fn run(
             let preview = json!({
                 "stage": "P3 scoped discovery",
                 "scope": scope,
-                "profile": profile,
+                "profile": effective_profile,
                 "limits": limits,
                 "port_override": ports,
-                "wordlist_override": wordlist,
-                "insecure_tls": insecure_tls,
+                "wordlist_override": effective_wordlist,
+                "insecure_tls": effective_insecure_tls,
+                "passive_scripts": effective_passive_scripts,
                 "discovery_port_count": effective_ports.len(),
                 "active_network_tasks": 1,
                 "execution_available": execution_available,
@@ -605,7 +760,7 @@ fn run(
                     "port_discovery": !scope.network.is_empty(),
                     "service_detection": "requires discovered TCP ports",
                     "http_verification": "explicit web targets or HTTP(S) services supported by Nmap probed evidence",
-                    "directory_discovery": matches!(profile, Profile::Standard),
+                    "directory_discovery": matches!(effective_profile, Profile::Standard),
                     "ferox_startup": "one normal base GET plus two additional startup control GETs per task; subsequent words use selected rate",
                     "http_budget": "one origin deadline, native request pacing, one-second barriers before and after Ferox, depth at most two subdirectory levels",
                 },
@@ -665,6 +820,87 @@ fn run(
                 Err(error) => Err(error),
             }
         }
+        Command::Presets { command } => {
+            let data_directory = history_directory(data_dir, lang)?;
+            match command {
+                PresetsCommand::List => {
+                    let list = presets::list(&data_directory).map_err(|e| (1, e))?;
+                    if json {
+                        let mut stdout = io::stdout().lock();
+                        serde_json::to_writer_pretty(&mut stdout, &list).map_err(runtime)?;
+                        writeln!(stdout).map_err(runtime)
+                    } else {
+                        print!("{}", display::render_presets_list(&list, lang));
+                        Ok(())
+                    }
+                }
+                PresetsCommand::Save {
+                    name,
+                    target,
+                    profile,
+                    ports,
+                    wordlist,
+                    http_rate,
+                    task_timeout,
+                    insecure_tls,
+                    passive_scripts,
+                } => {
+                    let preset = Preset {
+                        name: name.clone(),
+                        target,
+                        profile,
+                        ports: ports.into_iter().map(|p| p.get()).collect(),
+                        wordlist,
+                        http_rate,
+                        task_timeout,
+                        insecure_tls,
+                        passive_scripts,
+                    };
+                    presets::save(&data_directory, preset.clone()).map_err(|e| (2, e))?;
+                    if json {
+                        let mut stdout = io::stdout().lock();
+                        serde_json::to_writer_pretty(&mut stdout, &preset).map_err(runtime)?;
+                        writeln!(stdout).map_err(runtime)
+                    } else {
+                        println!(
+                            "{}",
+                            if tr {
+                                format!("Şablon kaydedildi: {name}")
+                            } else {
+                                format!("Preset saved: {name}")
+                            }
+                        );
+                        Ok(())
+                    }
+                }
+                PresetsCommand::Delete { name } => {
+                    let removed = presets::delete(&data_directory, &name).map_err(|e| (2, e))?;
+                    if !removed {
+                        return Err((
+                            2,
+                            if tr {
+                                format!("'{name}' şablonu bulunamadı")
+                            } else {
+                                format!("preset '{name}' was not found")
+                            },
+                        ));
+                    }
+                    if json {
+                        println!("{}", json!({ "deleted": name }));
+                    } else {
+                        println!(
+                            "{}",
+                            if tr {
+                                format!("Şablon silindi: {name}")
+                            } else {
+                                format!("Preset deleted: {name}")
+                            }
+                        );
+                    }
+                    Ok(())
+                }
+            }
+        }
         Command::Scans {
             command: ScansCommand::List,
         } => {
@@ -681,7 +917,51 @@ fn run(
         }
         Command::Scans {
             command: ScansCommand::Show { scan_id },
-        } => show_report(data_dir, &scan_id, None, json, lang),
+        } => show_report(
+            data_dir,
+            &scan_id,
+            None,
+            if json { Format::Json } else { Format::Text },
+            lang,
+        ),
+        Command::Scans {
+            command:
+                ScansCommand::Diff {
+                    old_scan_id,
+                    new_scan_id,
+                },
+        } => {
+            let store = open_history(data_dir, lang)?;
+            let old_rep = store.load(&old_scan_id).map_err(runtime)?.ok_or_else(|| {
+                (
+                    2,
+                    if tr {
+                        format!("{old_scan_id:?} tarama ID'si bulunamadı")
+                    } else {
+                        format!("scan ID {old_scan_id:?} was not found")
+                    },
+                )
+            })?;
+            let new_rep = store.load(&new_scan_id).map_err(runtime)?.ok_or_else(|| {
+                (
+                    2,
+                    if tr {
+                        format!("{new_scan_id:?} tarama ID'si bulunamadı")
+                    } else {
+                        format!("scan ID {new_scan_id:?} was not found")
+                    },
+                )
+            })?;
+            let d = diff::diff_reports(&old_rep, &new_rep);
+            if json {
+                let mut stdout = io::stdout().lock();
+                serde_json::to_writer_pretty(&mut stdout, &d).map_err(runtime)?;
+                writeln!(stdout).map_err(runtime)
+            } else {
+                print!("{}", display::render_scan_diff(&d, lang));
+                Ok(())
+            }
+        }
         Command::Report {
             scan_id,
             format,
@@ -690,7 +970,7 @@ fn run(
             data_dir,
             &scan_id,
             output.as_deref(),
-            json || matches!(format, Format::Json),
+            if json { Format::Json } else { format },
             lang,
         ),
     }
@@ -704,7 +984,7 @@ fn show_report(
     data_dir: Option<PathBuf>,
     scan_id: &str,
     output: Option<&Path>,
-    as_json: bool,
+    format: Format,
     lang: Lang,
 ) -> Result<(), CliError> {
     let tr = lang.is_tr();
@@ -729,28 +1009,41 @@ fn show_report(
             },
         )
     })?;
-    if as_json {
-        match output {
+    match format {
+        Format::Json => match output {
             Some(path) => export_json(&report, path),
             None => write_json(&report, io::stdout().lock()),
         }
-        .map_err(runtime)
-    } else {
-        let text = display::render_report_text(&report, lang);
-        match output {
-            Some(path) => {
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(path)
-                    .map_err(runtime)?;
-                file.write_all(text.as_bytes()).map_err(runtime)
+        .map_err(runtime),
+        Format::Text => {
+            let text = display::render_report_text(&report, lang);
+            match output {
+                Some(path) => report_export::export_text_noclobber(&text, path).map_err(runtime),
+                None => io::stdout()
+                    .lock()
+                    .write_all(text.as_bytes())
+                    .map_err(runtime),
             }
-            None => io::stdout()
-                .lock()
-                .write_all(text.as_bytes())
-                .map_err(runtime),
+        }
+        Format::Html => {
+            let html = report_export::render_html(&report, lang);
+            match output {
+                Some(path) => report_export::export_text_noclobber(&html, path).map_err(runtime),
+                None => io::stdout()
+                    .lock()
+                    .write_all(html.as_bytes())
+                    .map_err(runtime),
+            }
+        }
+        Format::Md => {
+            let md = report_export::render_markdown(&report, lang);
+            match output {
+                Some(path) => report_export::export_text_noclobber(&md, path).map_err(runtime),
+                None => io::stdout()
+                    .lock()
+                    .write_all(md.as_bytes())
+                    .map_err(runtime),
+            }
         }
     }
 }
