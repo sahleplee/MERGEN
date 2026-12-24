@@ -1,4 +1,5 @@
 use crate::{
+    display::{self, Lang},
     doctor::{self, WordlistCheck},
     runner::{self, RunSpec, Termination},
 };
@@ -34,6 +35,8 @@ pub struct SetupOptions {
     pub data_directory: PathBuf,
     pub yes: bool,
     pub dry_run: bool,
+    pub json: bool,
+    pub lang: Lang,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,12 +79,12 @@ pub struct PolicyEntry {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct PackageChange {
-    package: String,
-    before_status: Option<String>,
-    before_version: Option<String>,
-    after_status: Option<String>,
-    after_version: Option<String>,
+pub struct PackageChange {
+    pub package: String,
+    pub before_status: Option<String>,
+    pub before_version: Option<String>,
+    pub after_status: Option<String>,
+    pub after_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -653,7 +656,11 @@ pub async fn execute(options: SetupOptions) -> Result<u8, (u8, String)> {
     let (_, dpkg_query) = tools.expect("resolved apt-get and dpkg-query");
 
     if options.dry_run {
-        write_json_stdout(&plan)?;
+        if options.json {
+            write_json_stdout(&plan)?;
+        } else {
+            print!("{}", display::render_setup_plan(&plan, options.lang));
+        }
         return Ok(0);
     }
 
@@ -662,53 +669,68 @@ pub async fn execute(options: SetupOptions) -> Result<u8, (u8, String)> {
             .await
             .map_err(|error| (1, error))?;
         let ok = report.ok;
-        let output = serde_json::json!({
-            "schema_version": 1,
-            "status": "already_satisfied",
-            "changes_applied": false,
-            "plan": plan,
-            "doctor": report,
-        });
-        write_json_stdout(&output)?;
+        if options.json {
+            let output = serde_json::json!({
+                "schema_version": 1,
+                "status": "already_satisfied",
+                "changes_applied": false,
+                "plan": plan,
+                "doctor": report,
+            });
+            write_json_stdout(&output)?;
+        } else {
+            print!(
+                "{}",
+                display::render_setup_outcome(
+                    "already_satisfied",
+                    false,
+                    &plan,
+                    Some(&report),
+                    &[],
+                    options.lang
+                )
+            );
+        }
         return Ok(if ok { 0 } else { 2 });
     }
 
     if !options.yes {
         if !io::stdin().is_terminal() {
-            return Err((2, "non-interactive setup requires --yes".into()));
+            return Err((
+                2,
+                if options.lang.is_tr() {
+                    "etkileşimsiz kurulum için --yes bayrağı gerekir".into()
+                } else {
+                    "non-interactive setup requires --yes".into()
+                },
+            ));
         }
-        println!("Planned MERGEN setup changes:");
-        for pkg in &plan.packages {
-            if pkg.action != "keep" {
-                println!(
-                    "  - {} ({}): {:?} -> {:?} (source: {})",
-                    pkg.package,
-                    pkg.action,
-                    pkg.installed_version,
-                    pkg.candidate_version,
-                    pkg.source.as_deref().unwrap_or("unknown")
-                );
+        print!("{}", display::render_setup_plan(&plan, options.lang));
+        print!(
+            "{}",
+            if options.lang.is_tr() {
+                "Bu kurulum planı uygulansın mı? [e/H] "
+            } else {
+                "Apply this setup plan? [y/N] "
             }
-        }
-        println!(
-            "Simulated installs: {} package(s), download {} bytes, installed {} KiB",
-            plan.simulated_installs.len(),
-            plan.download_bytes,
-            plan.installed_kib
         );
-        for cmd in &plan.privileged_commands {
-            println!("Command: {}", cmd.join(" "));
-        }
-        println!("Wordlist: {}", plan.wordlist.detail);
-        println!("Note: {}", plan.rollback_note);
-        print!("Apply this setup plan? [y/N] ");
         io::stdout().flush().map_err(|e| (1, e.to_string()))?;
         let mut answer = String::new();
         io::stdin()
             .read_line(&mut answer)
             .map_err(|e| (1, e.to_string()))?;
-        if !matches!(answer.trim(), "y" | "Y" | "yes" | "YES") {
-            return Err((130, "setup declined".into()));
+        if !matches!(
+            answer.trim(),
+            "e" | "E" | "evet" | "EVET" | "y" | "Y" | "yes" | "YES"
+        ) {
+            return Err((
+                130,
+                if options.lang.is_tr() {
+                    "kurulum kullanıcı tarafından iptal edildi".into()
+                } else {
+                    "setup declined".into()
+                },
+            ));
         }
     }
 
@@ -761,16 +783,30 @@ pub async fn execute(options: SetupOptions) -> Result<u8, (u8, String)> {
         .await
         .unwrap_or_default();
         let changed = diff_dpkg(&before, &after);
-        let output = serde_json::json!({
-            "schema_version": 1,
-            "status": "failed",
-            "changes_applied": !changed.is_empty(),
-            "exit_code": status.code(),
-            "changed_packages": changed,
-            "rollback_note": ROLLBACK_NOTE,
-            "plan": plan,
-        });
-        write_json_stdout(&output)?;
+        if options.json {
+            let output = serde_json::json!({
+                "schema_version": 1,
+                "status": "failed",
+                "changes_applied": !changed.is_empty(),
+                "exit_code": status.code(),
+                "changed_packages": changed,
+                "rollback_note": ROLLBACK_NOTE,
+                "plan": plan,
+            });
+            write_json_stdout(&output)?;
+        } else {
+            print!(
+                "{}",
+                display::render_setup_outcome(
+                    "failed",
+                    !changed.is_empty(),
+                    &plan,
+                    None,
+                    &changed,
+                    options.lang
+                )
+            );
+        }
         return Ok(1);
     }
 
@@ -778,14 +814,28 @@ pub async fn execute(options: SetupOptions) -> Result<u8, (u8, String)> {
         .await
         .map_err(|error| (1, error))?;
     let ok = report.ok;
-    let output = serde_json::json!({
-        "schema_version": 1,
-        "status": "installed",
-        "changes_applied": true,
-        "plan": plan,
-        "doctor": report,
-    });
-    write_json_stdout(&output)?;
+    if options.json {
+        let output = serde_json::json!({
+            "schema_version": 1,
+            "status": "installed",
+            "changes_applied": true,
+            "plan": plan,
+            "doctor": report,
+        });
+        write_json_stdout(&output)?;
+    } else {
+        print!(
+            "{}",
+            display::render_setup_outcome(
+                "installed",
+                true,
+                &plan,
+                Some(&report),
+                &[],
+                options.lang
+            )
+        );
+    }
     Ok(if ok { 0 } else { 2 })
 }
 

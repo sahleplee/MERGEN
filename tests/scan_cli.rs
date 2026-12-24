@@ -91,15 +91,19 @@ fn run_scan(root: &Path, data: &Path, fake: &FakeNmap, extra: &[&str]) -> Output
 
 fn get_report(root: &Path, data: &Path, fake: &FakeNmap, output: &Output) -> Value {
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let summary = stdout
+    let id = stdout
         .lines()
-        .find(|line| line.starts_with("scan "))
-        .unwrap();
-    let id = summary
-        .split_whitespace()
-        .nth(1)
-        .expect("scan ID in summary")
-        .trim_end_matches(':');
+        .find_map(|line| {
+            line.strip_prefix("Tarama ID :")
+                .or_else(|| line.strip_prefix("Scan ID   :"))
+                .map(str::trim)
+                .or_else(|| {
+                    line.strip_prefix("scan ")
+                        .and_then(|rest| rest.split_whitespace().next())
+                        .map(|s| s.trim_end_matches(':'))
+                })
+        })
+        .expect("scan ID in summary");
     let report = command(root, data, fake, &["report", id]).output().unwrap();
     assert!(
         report.status.success(),
@@ -431,7 +435,7 @@ fn consent_scope_and_dry_run_rejections_leave_history_uncreated() {
         root.path(),
         &data,
         &fake,
-        &["scan", "127.0.0.1", "--ports", "80", "--dry-run"],
+        &["scan", "127.0.0.1", "--ports", "80", "--dry-run", "--json"],
     )
     .output()
     .unwrap();

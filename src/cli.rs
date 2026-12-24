@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use mergen::{
+    display::{self, Lang},
     doctor,
     model::Profile,
     report::{export_json, write_json},
@@ -10,10 +11,11 @@ use mergen::{
 };
 use serde_json::json;
 use std::{
-    env, fs,
+    env,
+    fs::{self, OpenOptions},
     io::{self, IsTerminal, Write},
     num::NonZeroU16,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -22,55 +24,83 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 type CliError = (u8, String);
 
 #[derive(Parser)]
-#[command(version, about = "MERGEN laboratory pilot")]
+#[command(
+    version,
+    about = "MERGEN — Yetkili güvenlik değerlendirmeleri için yerel laboratuvar pilotu"
+)]
 struct Cli {
-    /// Override the local scan history directory.
+    /// Yerel tarama geçmişi dizinini geçersiz kılar.
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
+    /// Makinece okunabilir JSON çıktısı üretir.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Terminal çıktı dili (varsayılan: tr; MERGEN_LANG ile de ayarlanabilir).
+    #[arg(long, global = true, value_enum)]
+    lang: Option<Lang>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Sistem, araç sürümleri, Bubblewrap izolasyonu ve veri dizini izinlerini salt okunur denetler.
     Doctor,
+    /// Uyumlu Kali APT bağımlılıklarını planlar ve onayınızla kurar.
     Setup {
+        /// Etkileşimsiz onay verir; yalnız mevcut uyumlu planı uygular.
         #[arg(long)]
         yes: bool,
+        /// Kurulum yapmadan planı ve indirme boyutlarını gösterir.
         #[arg(long)]
         dry_run: bool,
     },
+    /// Belirlenen kapsam içinde keşif taraması çalıştırır veya planı önizler.
     Scan {
-        /// Add this target to the scope file's allow list.
+        /// Kapsam allow listesine eklenecek hedef (IPv4, CIDR, hostname veya HTTP(S) URL).
         #[arg(required_unless_present = "scope")]
         target: Option<String>,
+        /// Çoklu hedef ve hariç tutma kurallarını içeren TOML kapsam dosyası.
         #[arg(long)]
         scope: Option<PathBuf>,
+        /// Tarama profili: quick (ilk 1.000 port) veya standard (tüm TCP + dizin keşfi).
         #[arg(long, value_enum, default_value = "standard")]
         profile: Profile,
+        /// Etkileşimsiz onay verir; kapsamı genişletmez.
         #[arg(long)]
         yes: bool,
+        /// Araç çalıştırmadan ve ağ bağlantısı kurmadan planı gösterir.
         #[arg(long)]
         dry_run: bool,
+        /// Kendinden imzalı laboratuvar TLS sertifikaları için doğrulamayı kapatır.
         #[arg(long)]
         insecure_tls: bool,
+        /// RustScan TCP keşif port kümesini değiştirir (virgülle ayrılmış).
         #[arg(long, value_delimiter = ',')]
         ports: Vec<NonZeroU16>,
+        /// standard profilde kullanılacak yerel UTF-8 wordlist dosyası (en çok 1 MiB).
         #[arg(long)]
         wordlist: Option<PathBuf>,
+        /// Saniyedeki HTTP istek sınırı (1..=5).
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=5))]
         http_rate: Option<u32>,
+        /// Görev/origin süre sınırı üst limiti (saniye, 1..=1800).
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1800))]
         task_timeout: Option<u32>,
     },
+    /// Kayıtlı tarama geçmişini listeler veya bir taramanın özetini gösterir.
     Scans {
         #[command(subcommand)]
         command: ScansCommand,
     },
+    /// Saklanan tarama raporunu JSON veya okunabilir metin olarak dışa aktarır.
     Report {
+        /// Gösterilecek veya dışa aktarılacak tarama ID'si.
         scan_id: String,
+        /// Rapor biçimi (varsayılan: json, Schema 1).
         #[arg(long, value_enum, default_value = "json")]
         format: Format,
+        /// Çıktı dosyası yolu (mevcut dosyanın üzerine yazılmaz).
         #[arg(long)]
         output: Option<PathBuf>,
     },
@@ -78,13 +108,19 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ScansCommand {
+    /// Kayıtlı taramaları listeler.
     List,
-    Show { scan_id: String },
+    /// Belirtilen taramanın özetini ve bulgularını gösterir.
+    Show {
+        /// Gösterilecek tarama ID'si.
+        scan_id: String,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Format {
     Json,
+    Text,
 }
 
 pub fn run_cli() -> ExitCode {
@@ -107,7 +143,20 @@ pub fn run_cli() -> ExitCode {
     }
 }
 
-fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
+fn run(
+    Cli {
+        command,
+        data_dir,
+        json,
+        lang,
+    }: Cli,
+) -> Result<(), CliError> {
+    let lang = lang.unwrap_or_else(|| match env::var("MERGEN_LANG").as_deref() {
+        Ok("en" | "EN") => Lang::En,
+        _ => Lang::Tr,
+    });
+    lang.set_active();
+    let tr = lang.is_tr();
     match command {
         Command::Scan {
             target,
@@ -121,10 +170,16 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
             task_timeout,
             yes,
         } => {
-            let scope_toml = scope
-                .map(fs::read_to_string)
-                .transpose()
-                .map_err(|error| (2, format!("cannot read scope file: {error}")))?;
+            let scope_toml = scope.map(fs::read_to_string).transpose().map_err(|error| {
+                (
+                    2,
+                    if tr {
+                        format!("kapsam dosyası okunamadı: {error}")
+                    } else {
+                        format!("cannot read scope file: {error}")
+                    },
+                )
+            })?;
             let scope = Scope::parse(target.as_deref(), scope_toml.as_deref())
                 .map_err(|error| (2, error.to_string()))?;
             ports.sort_unstable();
@@ -132,7 +187,14 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
             if let Some(path) = &wordlist {
                 let is_file = fs::metadata(path).is_ok_and(|metadata| metadata.is_file());
                 if !is_file {
-                    return Err((2, "wordlist must refer to a local file".into()));
+                    return Err((
+                        2,
+                        if tr {
+                            "wordlist yerel bir dosyayı göstermelidir".into()
+                        } else {
+                            "wordlist must refer to a local file".into()
+                        },
+                    ));
                 }
             }
             let mut limits = profile.limits();
@@ -145,7 +207,7 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                 limits.directory_seconds = limits.directory_seconds.min(timeout);
             }
             if !dry_run {
-                let data_directory = history_directory(data_dir)?;
+                let data_directory = history_directory(data_dir, lang)?;
                 let options = ScanOptions {
                     scope,
                     profile,
@@ -159,50 +221,87 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                     data_directory: data_directory.clone(),
                 };
                 scan::validate(&options).map_err(|error| (2, error))?;
-                println!(
-                    "Approved scope: {}",
-                    serde_json::to_string(&options.scope).map_err(runtime)?
-                );
-                if matches!(profile, Profile::Standard) {
-                    println!(
-                        "Directory wordlist: {} (captured once after confirmation, then filtered per task by scope and depth)",
-                        options.wordlist.as_ref().map_or_else(
-                            || "bundled pinned SecLists list".into(),
-                            |path| path.display().to_string()
-                        )
-                    );
-                }
-                println!(
-                    "P3 scan: IPv4 targets={}, web identities={}, profile={:?}, origin budget={}s, native HTTP rate={}/s, active network tasks=1; scoped DNS pins, TLS verification={}, redirects/proxies=off. Standard uses Feroxbuster: one normal base GET plus two user-approved additional startup control GETs per directory task, then selected word rate {}/s; native recursion depth <=2; one-second phase barriers.",
-                    options.scope.network.len(),
-                    options.scope.web.len(),
-                    profile,
-                    options.timeout.as_secs().min(1800),
-                    options.http_rate,
-                    !insecure_tls,
-                    options.http_rate,
+                print!(
+                    "{}",
+                    display::render_scan_confirmation(
+                        &options.scope,
+                        profile,
+                        options.timeout.as_secs().min(1800),
+                        options.http_rate,
+                        insecure_tls,
+                        options.wordlist.as_deref(),
+                        lang,
+                    )
                 );
                 if !yes {
                     if !io::stdin().is_terminal() {
-                        return Err((2, "non-interactive scans require --yes".into()));
+                        return Err((
+                            2,
+                            if tr {
+                                "etkileşimsiz taramalar için --yes bayrağı gerekir".into()
+                            } else {
+                                "non-interactive scans require --yes".into()
+                            },
+                        ));
                     }
-                    print!("Start this scan? [y/N] ");
+                    print!(
+                        "{}",
+                        if tr {
+                            "Bu tarama başlatılsın mı? [e/H] "
+                        } else {
+                            "Start this scan? [y/N] "
+                        }
+                    );
                     io::stdout().flush().map_err(runtime)?;
                     let mut answer = String::new();
                     io::stdin().read_line(&mut answer).map_err(runtime)?;
-                    if !matches!(answer.trim(), "y" | "Y" | "yes" | "YES") {
-                        return Err((130, "scan declined".into()));
+                    if !matches!(
+                        answer.trim(),
+                        "e" | "E" | "evet" | "EVET" | "y" | "Y" | "yes" | "YES"
+                    ) {
+                        return Err((
+                            130,
+                            if tr {
+                                "tarama kullanıcı tarafından iptal edildi".into()
+                            } else {
+                                "scan declined".into()
+                            },
+                        ));
                     }
                 }
-                let runtime = tokio::runtime::Builder::new_multi_thread()
+                let rt = tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .build()
                     .map_err(runtime)?;
-                return match runtime.block_on(scan::execute(options)) {
+                return match rt.block_on(scan::execute(options)) {
                     Ok(0) => Ok(()),
-                    Ok(code) => Err((code, "scan ended with a non-success status".into())),
+                    Ok(code) => Err((
+                        code,
+                        if tr {
+                            "tarama tam başarıyla bitmedi".into()
+                        } else {
+                            "scan ended with a non-success status".into()
+                        },
+                    )),
                     Err(error) => Err(error),
                 };
+            }
+            let effective_ports =
+                scan::discovery_ports(profile, &ports.iter().map(|port| port.get()).collect());
+            if !json {
+                print!(
+                    "{}",
+                    display::render_dry_run(
+                        &scope,
+                        profile,
+                        &limits,
+                        effective_ports.len(),
+                        insecure_tls,
+                        wordlist.as_deref(),
+                        lang,
+                    )
+                );
+                return Ok(());
             }
             let execution_available = (!scope.network.is_empty() || ports.is_empty())
                 && (!matches!(profile, Profile::Quick) || wordlist.is_none());
@@ -214,8 +313,6 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
             if matches!(profile, Profile::Standard) {
                 available_modules.push("directory_discovery");
             }
-            let effective_ports =
-                scan::discovery_ports(profile, &ports.iter().map(|port| port.get()).collect());
             let preview_argv: Vec<_> = scope
                 .network
                 .iter()
@@ -249,23 +346,34 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Command::Doctor => {
-            let data_directory = history_directory(data_dir)?;
+            let data_directory = history_directory(data_dir, lang)?;
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .map_err(runtime)?;
             let report = rt.block_on(doctor::run(&data_directory)).map_err(runtime)?;
-            let mut stdout = io::stdout().lock();
-            serde_json::to_writer_pretty(&mut stdout, &report).map_err(runtime)?;
-            writeln!(stdout).map_err(runtime)?;
+            if json {
+                let mut stdout = io::stdout().lock();
+                serde_json::to_writer_pretty(&mut stdout, &report).map_err(runtime)?;
+                writeln!(stdout).map_err(runtime)?;
+            } else {
+                print!("{}", display::render_doctor(&report, lang));
+            }
             if report.ok {
                 Ok(())
             } else {
-                Err((2, "doctor found missing or invalid prerequisites".into()))
+                Err((
+                    2,
+                    if tr {
+                        "doctor eksik veya geçersiz önkoşullar tespit etti".into()
+                    } else {
+                        "doctor found missing or invalid prerequisites".into()
+                    },
+                ))
             }
         }
         Command::Setup { yes, dry_run } => {
-            let data_directory = history_directory(data_dir)?;
+            let data_directory = history_directory(data_dir, lang)?;
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -274,27 +382,49 @@ fn run(Cli { command, data_dir }: Cli) -> Result<(), CliError> {
                 data_directory,
                 yes,
                 dry_run,
+                json,
+                lang,
             })) {
                 Ok(0) => Ok(()),
-                Ok(code) => Err((code, "setup did not complete cleanly".into())),
+                Ok(code) => Err((
+                    code,
+                    if tr {
+                        "kurulum temiz biçimde tamamlanmadı".into()
+                    } else {
+                        "setup did not complete cleanly".into()
+                    },
+                )),
                 Err(error) => Err(error),
             }
         }
         Command::Scans {
             command: ScansCommand::List,
         } => {
-            let store = open_history(data_dir)?;
+            let store = open_history(data_dir, lang)?;
             let scans = store.list().map_err(runtime)?;
-            let mut stdout = io::stdout().lock();
-            serde_json::to_writer_pretty(&mut stdout, &scans).map_err(runtime)?;
-            writeln!(stdout).map_err(runtime)
+            if json {
+                let mut stdout = io::stdout().lock();
+                serde_json::to_writer_pretty(&mut stdout, &scans).map_err(runtime)?;
+                writeln!(stdout).map_err(runtime)
+            } else {
+                print!("{}", display::render_scans_list(&scans, lang));
+                Ok(())
+            }
         }
         Command::Scans {
             command: ScansCommand::Show { scan_id },
-        } => show_report(data_dir, &scan_id, None),
+        } => show_report(data_dir, &scan_id, None, json, lang),
         Command::Report {
-            scan_id, output, ..
-        } => show_report(data_dir, &scan_id, output.as_deref()),
+            scan_id,
+            format,
+            output,
+        } => show_report(
+            data_dir,
+            &scan_id,
+            output.as_deref(),
+            json || matches!(format, Format::Json),
+            lang,
+        ),
     }
 }
 
@@ -306,24 +436,59 @@ fn show_report(
     data_dir: Option<PathBuf>,
     scan_id: &str,
     output: Option<&Path>,
+    as_json: bool,
+    lang: Lang,
 ) -> Result<(), CliError> {
+    let tr = lang.is_tr();
     if scan_id.trim().is_empty() || scan_id.chars().any(char::is_control) {
-        return Err((2, "invalid scan ID".into()));
+        return Err((
+            2,
+            if tr {
+                "geçersiz tarama ID'si".into()
+            } else {
+                "invalid scan ID".into()
+            },
+        ));
     }
-    let store = open_history(data_dir)?;
-    let report = store
-        .load(scan_id)
-        .map_err(runtime)?
-        .ok_or_else(|| (2, format!("scan ID {scan_id:?} was not found")))?;
-    match output {
-        Some(path) => export_json(&report, path),
-        None => write_json(&report, io::stdout().lock()),
+    let store = open_history(data_dir, lang)?;
+    let report = store.load(scan_id).map_err(runtime)?.ok_or_else(|| {
+        (
+            2,
+            if tr {
+                format!("{scan_id:?} tarama ID'si bulunamadı")
+            } else {
+                format!("scan ID {scan_id:?} was not found")
+            },
+        )
+    })?;
+    if as_json {
+        match output {
+            Some(path) => export_json(&report, path),
+            None => write_json(&report, io::stdout().lock()),
+        }
+        .map_err(runtime)
+    } else {
+        let text = display::render_report_text(&report, lang);
+        match output {
+            Some(path) => {
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path)
+                    .map_err(runtime)?;
+                file.write_all(text.as_bytes()).map_err(runtime)
+            }
+            None => io::stdout()
+                .lock()
+                .write_all(text.as_bytes())
+                .map_err(runtime),
+        }
     }
-    .map_err(runtime)
 }
 
-fn open_history(data_dir: Option<PathBuf>) -> Result<Store, CliError> {
-    let directory = history_directory(data_dir)?;
+fn open_history(data_dir: Option<PathBuf>, lang: Lang) -> Result<Store, CliError> {
+    let directory = history_directory(data_dir, lang)?;
     if let Some(parent) = directory
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -334,8 +499,16 @@ fn open_history(data_dir: Option<PathBuf>) -> Result<Store, CliError> {
             .create(parent)
             .map_err(runtime)?;
     }
-    let mut store = Store::open(&directory)
-        .map_err(|error| (1, format!("cannot open scan history: {error}")))?;
+    let mut store = Store::open(&directory).map_err(|error| {
+        (
+            1,
+            if lang.is_tr() {
+                format!("tarama geçmişi açılamadı: {error}")
+            } else {
+                format!("cannot open scan history: {error}")
+            },
+        )
+    })?;
     let now = OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .map_err(runtime)?;
@@ -343,25 +516,45 @@ fn open_history(data_dir: Option<PathBuf>) -> Result<Store, CliError> {
     Ok(store)
 }
 
-fn history_directory(data_dir: Option<PathBuf>) -> Result<PathBuf, CliError> {
+fn history_directory(data_dir: Option<PathBuf>, lang: Lang) -> Result<PathBuf, CliError> {
+    let tr = lang.is_tr();
     let directory = match data_dir {
         Some(path) => path,
         None => match env::var_os("XDG_DATA_HOME").filter(|path| !path.is_empty()) {
-            Some(path) => absolute_env_path(path, "XDG_DATA_HOME")?.join("mergen"),
+            Some(path) => absolute_env_path(path, "XDG_DATA_HOME", lang)?.join("mergen"),
             None => {
-                let home = env::var_os("HOME")
-                    .ok_or_else(|| (2, "set HOME, XDG_DATA_HOME, or --data-dir".into()))?;
-                absolute_env_path(home, "HOME")?.join(".local/share/mergen")
+                let home = env::var_os("HOME").ok_or_else(|| {
+                    (
+                        2,
+                        if tr {
+                            "HOME, XDG_DATA_HOME veya --data-dir ayarlanmalıdır".into()
+                        } else {
+                            "set HOME, XDG_DATA_HOME, or --data-dir".into()
+                        },
+                    )
+                })?;
+                absolute_env_path(home, "HOME", lang)?.join(".local/share/mergen")
             }
         },
     };
     Ok(directory)
 }
 
-fn absolute_env_path(path: std::ffi::OsString, name: &str) -> Result<PathBuf, CliError> {
+fn absolute_env_path(
+    path: std::ffi::OsString,
+    name: &str,
+    lang: Lang,
+) -> Result<PathBuf, CliError> {
     let path = PathBuf::from(path);
     if !path.is_absolute() {
-        return Err((2, format!("{name} must be an absolute path")));
+        return Err((
+            2,
+            if lang.is_tr() {
+                format!("{name} mutlak bir yol olmalıdır")
+            } else {
+                format!("{name} must be an absolute path")
+            },
+        ));
     }
     Ok(path)
 }

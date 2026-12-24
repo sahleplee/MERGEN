@@ -2,7 +2,7 @@
 
 P1 ve P2 WSL geliştirme kabulü geçti. P2, gerçek RustScan → Nmap akışında standart dışı HTTP/SSH portlarını tanımladı ve timeout'ta keşif kanıtını korudu. Tam Kali VM pilot kabulü P5'tedir. Geliştirme WSL'de, kullanıcı onayıyla yürütülüyor.
 
-P0–P5 aşamalarının tamamı WSL2 `kali-linux` geliştirme ortamında doğrulandı. P5 kapsamında `v0.1.0-pilot` release paketi (`dist/mergen-0.1.0-pilot-linux-x86_64.tar.gz`), kullanım/lisans/örnek rapor dokümanları, otomasyon testleri (`p5_pilot` + 2 gerçek Bubblewrap izolasyon testi) ve 3 tekrarlı gerçek loopback pilot koşusu (sıfır hata, sıfır observer isteği, birebir normalize tekrarlanabilirlik) geçti. Ayrıntılar [P5 notlarında](p5.md), [P4 notlarında](p4.md) ve [P3 notlarında](p3.md) tutulur.
+P0–P5 aşamalarının tamamı WSL2 `kali-linux` geliştirme ortamında doğrulandı. Terminal çıktıları varsayılan olarak okunabilir **Türkçe**dir (`--lang en` / `MERGEN_LANG=en` ile İngilizce, global `--json` ile makinece okunabilir JSON). P5 kapsamında `v0.1.0-pilot` release paketi (`dist/mergen-0.1.0-pilot-linux-x86_64.tar.gz`), kullanım/lisans/örnek rapor dokümanları, otomasyon testleri (**136 geçti, 0 başarısız, 4 ignored** + 2 gerçek Bubblewrap izolasyon testi) ve 3 tekrarlı gerçek loopback pilot koşusu (sıfır hata, sıfır observer isteği, birebir normalize tekrarlanabilirlik) geçti. Ayrıntılar [P5 notlarında](p5.md), [P4 notlarında](p4.md) ve [P3 notlarında](p3.md) tutulur.
 
 | Aşama | Durum | Kapsam |
 |---|---|---|

@@ -97,8 +97,10 @@ sh scripts/package-pilot.sh
 - Örnek Schema 1 rapor: [docs/example-report.json](docs/example-report.json)
 - 3 tekrarlı pilot kabul kaydı: [docs/p5.md](docs/p5.md)
 
-## Geçmiş ve raporlar
+## Geçmiş, raporlar ve dil desteği
 
-`mergen scans list`, `mergen scans show <scan-id>` ve `mergen report <scan-id> --format json` saklanan raporları gösterir. Dosyaya dışa aktarma için `--output report.json` kullanılır; mevcut dosyanın üzerine yazılmaz. `--data-dir` özel veri dizinini seçer. Varsayılan `XDG_DATA_HOME/mergen`, yoksa `$HOME/.local/share/mergen` olur. Raporlar `schema_version: 1` kullanır; kanıt yolları veri dizinine görelidir.
+Terminal çıktıları varsayılan olarak okunabilir **Türkçe**dir. İngilizce için `--lang en` (veya `MERGEN_LANG=en`), makinece okunabilir JSON için global `--json` bayrağı kullanılır.
+
+`mergen scans list`, `mergen scans show <scan-id>` ve `mergen report <scan-id> --format json|text` saklanan raporları gösterir (`report` varsayılanı Schema 1 `json`'dur). Dosyaya dışa aktarma için `--output report.json` kullanılır; mevcut dosyanın üzerine yazılmaz. `--data-dir` özel veri dizinini seçer. Varsayılan `XDG_DATA_HOME/mergen`, yoksa `$HOME/.local/share/mergen` olur. Raporlar `schema_version: 1` kullanır; kanıt yolları veri dizinine görelidir.
 
 CLI ve kapsam kuralları [sözleşmelerde](docs/contracts.md), aşamalar [durum sayfasında](docs/status.md) açıklanır.

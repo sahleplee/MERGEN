@@ -84,17 +84,22 @@ fn extract_scan_id(output: &Output) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout);
     stdout
         .lines()
-        .find(|line| line.starts_with("scan "))
+        .find_map(|line| {
+            line.strip_prefix("Tarama ID :")
+                .or_else(|| line.strip_prefix("Scan ID   :"))
+                .map(str::trim)
+                .or_else(|| {
+                    line.strip_prefix("scan ")
+                        .and_then(|rest| rest.split_whitespace().next())
+                        .map(|s| s.trim_end_matches(':'))
+                })
+        })
         .unwrap_or_else(|| {
             panic!(
                 "missing scan summary; stdout={stdout:?}; stderr={:?}",
                 String::from_utf8_lossy(&output.stderr)
             )
         })
-        .split_whitespace()
-        .nth(1)
-        .expect("scan ID")
-        .trim_end_matches(':')
         .to_owned()
 }
 

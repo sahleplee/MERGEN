@@ -1,5 +1,7 @@
 pub mod adapters;
 #[cfg(unix)]
+pub mod display;
+#[cfg(unix)]
 pub mod doctor;
 pub mod model;
 pub mod report;

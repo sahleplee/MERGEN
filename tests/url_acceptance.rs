@@ -134,7 +134,7 @@ impl Lab {
     }
 
     fn ids(&self) -> Vec<String> {
-        let output = self.command(&["scans", "list"]).output().unwrap();
+        let output = self.command(&["scans", "list", "--json"]).output().unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -153,7 +153,10 @@ impl Lab {
         let output = self.command(&["report", id]).output().unwrap();
         assert!(output.status.success());
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let shown = self.command(&["scans", "show", id]).output().unwrap();
+        let shown = self
+            .command(&["scans", "show", id, "--json"])
+            .output()
+            .unwrap();
         assert!(shown.status.success());
         assert_eq!(
             serde_json::from_slice::<Value>(&shown.stdout).unwrap(),

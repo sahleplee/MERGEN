@@ -61,10 +61,15 @@ fn history_recovers_and_exports_stored_report() {
         Some(1)
     );
     drop(store);
-    let scans = json(cli().args(["scans", "list"]).output().unwrap());
+    let scans = json(cli().args(["scans", "list", "--json"]).output().unwrap());
     assert_eq!(scans[0]["status"], "interrupted");
     assert!(scans[0]["finished_at"].as_str().unwrap().ends_with('Z'));
-    let shown = json(cli().args(["scans", "show", "sample"]).output().unwrap());
+    let shown = json(
+        cli()
+            .args(["scans", "show", "sample", "--json"])
+            .output()
+            .unwrap(),
+    );
     assert_eq!(shown["scan"], scans[0]);
     assert_eq!(
         shown,
@@ -111,7 +116,7 @@ fn dry_run_leaves_data_path_absent_and_history_uses_absolute_xdg() {
     assert!(!data.exists());
     let init = command()
         .env("XDG_DATA_HOME", &xdg)
-        .args(["scans", "list"])
+        .args(["scans", "list", "--json"])
         .output()
         .unwrap();
     assert_eq!(json(init), serde_json::json!([]));

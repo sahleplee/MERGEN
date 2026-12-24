@@ -413,11 +413,9 @@ pub(crate) fn finalize_report(
     };
     report.scan.finished_at = Some(finished);
     store.save(report).map_err(|error| (1, format!("could not persist final scan status: {error}; retained artifacts may be incomplete; do not treat this scan as completed")))?;
-    println!(
-        "scan {}: {:?} ({})",
-        report.scan.id,
-        report.scan.status,
-        report.observations.len()
+    print!(
+        "{}",
+        crate::display::render_scan_summary(report, crate::display::Lang::active())
     );
     match failure {
         Some(detail) => Err((code, detail)),
@@ -511,7 +509,11 @@ pub(crate) async fn run_stage(
             .retain(|evidence| evidence.task_id != task_id);
         return skip_stage(report, store, index, label);
     };
-    println!("task {label}: running");
+    if crate::display::Lang::active().is_tr() {
+        println!("[ÇALIŞIYOR] {label}");
+    } else {
+        println!("[RUNNING]   {label}");
+    }
     let started = std::time::Instant::now();
     let result = runner::run(
         RunSpec {
@@ -596,11 +598,19 @@ pub(crate) async fn run_stage(
             (1, format!("runner failed: {error}"))
         }
     };
-    println!(
-        "task {label}: captured after {:.1}s, observations={}",
-        started.elapsed().as_secs_f64(),
-        report.observations.len()
-    );
+    if crate::display::Lang::active().is_tr() {
+        println!(
+            "[TAMAM]     {label} ({:.1} sn, toplam {} gözlem)",
+            started.elapsed().as_secs_f64(),
+            report.observations.len()
+        );
+    } else {
+        println!(
+            "[DONE]      {label} ({:.1}s, {} observations)",
+            started.elapsed().as_secs_f64(),
+            report.observations.len()
+        );
+    }
     report.tasks[index].detail = Some(detail);
     Ok(StageResult { index, bytes, code })
 }
@@ -617,7 +627,11 @@ fn skip_stage(
     task.finished_at = Some(timestamp()?);
     task.detail = Some("per-target time budget exhausted before this batch started".into());
     store.save(report).map_err(storage_error)?;
-    println!("task {label}: skipped (per-target time budget exhausted)");
+    if crate::display::Lang::active().is_tr() {
+        println!("[ATLANDI]   {label} (hedef süre bütçesi doldu)");
+    } else {
+        println!("[SKIPPED]   {label} (per-target time budget exhausted)");
+    }
     Ok(StageResult {
         index,
         bytes: None,

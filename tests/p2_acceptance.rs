@@ -148,7 +148,7 @@ printf 'ok'
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        let list = self.command(&["scans", "list"]).output().unwrap();
+        let list = self.command(&["scans", "list", "--json"]).output().unwrap();
         assert!(list.status.success());
         let scans: Value = serde_json::from_slice(&list.stdout).unwrap();
         assert_eq!(scans.as_array().unwrap().len(), 1);

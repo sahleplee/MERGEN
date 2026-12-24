@@ -63,12 +63,20 @@ Eksik paketleri incelemek ve onaylı olarak kurmak için:
 - `--task-timeout 1..=1800`: bütçe üst sınırlarını saniye cinsinden daraltır.
 - `--data-dir <path>`: özel geçmiş dizini. Varsayılan `XDG_DATA_HOME/mergen`, yoksa `$HOME/.local/share/mergen` (`0700` özel izinler).
 
-## 4. Geçmiş ve raporlar
+## 4. Geçmiş, raporlar ve çıktı dili
+
+Varsayılan terminal çıktıları (`doctor`, `setup`, `scan --dry-run`, tarama özeti, `scans list`, `scans show`) ilk kez kullananlar için okunabilir **Türkçe** olarak gösterilir (`TCP`, `HTTP`, `TLS`, `DNS`, `IPv4`, `SHA-256`, `JSON`, `wordlist`, `Bubblewrap` gibi teknik terimler korunur).
+
+- Dil seçimi: `--lang tr|en` veya `MERGEN_LANG=tr|en` ortam değişkeni (varsayılan: `tr`).
+- Makinece okunabilir JSON çıktısı: global `--json` bayrağı (`mergen doctor --json`, `mergen scans list --json`, vb.).
+- Rapor dışa aktarma: `report` komutu varsayılan olarak Schema 1 `json` üretir; okunabilir metin için `--format text` kullanılabilir.
 
 ```sh
 ./bin/mergen scans list
 ./bin/mergen scans show <scan-id>
+./bin/mergen report <scan-id> --format text
 ./bin/mergen report <scan-id> --format json --output report.json
+./bin/mergen --lang en doctor
 ```
 
 `--output` mevcut dosyanın üzerine yazmaz. Raporlar `schema_version: 1` kullanır; örnek rapor için [example-report.json](example-report.json) dosyasına bakın.

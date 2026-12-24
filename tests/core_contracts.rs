@@ -97,7 +97,7 @@ fn directory_limits_follow_profiles() {
 fn cli_preview_and_missing_tool_doctor_have_distinct_exit_codes() {
     let binary = env!("CARGO_BIN_EXE_mergen");
     let preview = std::process::Command::new(binary)
-        .args(["scan", "192.0.2.10", "--dry-run"])
+        .args(["scan", "192.0.2.10", "--dry-run", "--json"])
         .output()
         .unwrap();
     assert!(preview.status.success());

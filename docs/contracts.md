@@ -28,7 +28,7 @@ Hostname IPv4'e hazırlanır ve kaydedilir; curl pin'i ve Ferox'un hosts-only g�
 
 Kanıt yolları veri dizinine göreli iki bileşenlidir. Eski Nmap ve P2 araç dosyaları yanında `web-<1..65535>-dns.json`, HTTP/Ferox stdout-stderr ve wordlist adları kabul edilir. Süreç stdout/stderr ortak limiti 8 MiB, snapshot limiti 16 MiB'dir; hash ve truncation korunur. Pending kayıt dosyadan önce saklanır. Recovery canonical ad, özel sahiplik/izin, normal dosya/tek hardlink ve symlink reddiyle en çok 8 MiB okur. Yarım görev `interrupted` olur; otomatik yeniden tarama yoktur.
 
-`scans list`, `scans show <id>` ve `report <id> --format json` geçmişi gösterir. `--output` mevcut dosyanın üzerine yazmaz. Başarı 0, çalışma hatası 1, geçersiz girdi/önkoşul 2, kısmi/timeout/çıktı sınırı 3, SIGINT 130'dur. Hatalı görev yalnız bağımlı işi engeller; bağımsız hedefler ve önceki kanıtlar korunur. Kalıcı final durum hatası açık bildirilir; eksik sonuç tamamlandı sayılmaz.
+`scans list`, `scans show <id>` ve `report <id> --format json|text` geçmişi gösterir. `--data-dir` dışındaki tüm etkileşimli komutlar (`doctor`, `setup`, `scan`, `scans list`, `scans show`) varsayılan olarak okunabilir Türkçe çıktı üretir; `--lang tr|en` (`MERGEN_LANG`) dili, global `--json` ise makinece okunabilir JSON çıktısını seçer. `report` varsayılanı Schema 1 `json`'dur. `--output` mevcut dosyanın üzerine yazmaz. Başarı 0, çalışma hatası 1, geçersiz girdi/önkoşul 2, kısmi/timeout/çıktı sınırı 3, SIGINT 130'dur. Hatalı görev yalnız bağımlı işi engeller; bağımsız hedefler ve önceki kanıtlar korunur. Kalıcı final durum hatası açık bildirilir; eksik sonuç tamamlandı sayılmaz.
 
 ## Kurulum ve önkoşul kontrolü
 

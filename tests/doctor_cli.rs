@@ -47,6 +47,7 @@ impl DoctorFixture {
         Command::new(env!("CARGO_BIN_EXE_mergen"))
             .arg("--data-dir")
             .arg(&self.data)
+            .arg("--json")
             .arg("doctor")
             .env("PATH", &self.bin)
             .env("HOME", self.root.path())
