@@ -4,3 +4,4 @@ tests/fixtures/rustscan/captured-kali-2.4.1/* text eol=lf whitespace=-blank-at-e
 config/web-small.txt -text
 config/SECLISTS-LICENSE.txt -text
 tests/fixtures/feroxbuster/*/* -text whitespace=-blank-at-eof
+scripts/*.sh text eol=lf

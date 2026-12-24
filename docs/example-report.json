@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "scan": {
+    "id": "scan-example01",
+    "modules": [
+      "rustscan_port_discovery",
+      "nmap_service_detection",
+      "dns_preparation",
+      "http_verification",
+      "directory_discovery"
+    ],
+    "scope": {
+      "network": [
+        "192.0.2.10"
+      ],
+      "web": [
+        {
+          "kind": "url",
+          "value": "http://web.lab.test:18080/app/"
+        }
+      ],
+      "excluded": []
+    },
+    "profile": "standard",
+    "limits": {
+      "tcp_ports": "all",
+      "max_network_tasks": 2,
+      "rustscan_connections": 64,
+      "http_requests_per_second": 5,
+      "http_concurrency": 1,
+      "directory_depth": 2,
+      "port_discovery_seconds": 1800,
+      "service_detection_seconds": 600,
+      "directory_seconds": 1800
+    },
+    "insecure_tls": false,
+    "status": "completed",
+    "started_at": "2026-12-24T12:00:00Z",
+    "finished_at": "2026-12-24T12:00:14Z"
+  },
+  "tasks": [
+    {
+      "id": "task-1",
+      "module": "rustscan_port_discovery",
+      "target": "192.0.2.10",
+      "dependencies": [],
+      "reason": "discover open TCP ports within the approved IPv4 scope",
+      "source_evidence_ids": [],
+      "status": "succeeded",
+      "detail": "synthetic example report for documentation only (192.0.2.10 TEST-NET-1)",
+      "started_at": "2026-12-24T12:00:00Z",
+      "finished_at": "2026-12-24T12:00:02Z",
+      "execution": {
+        "executable": "/usr/bin/rustscan",
+        "args": [
+          "--greppable",
+          "--scripts",
+          "none",
+          "--no-config",
+          "--config-path",
+          "/dev/null",
+          "--batch-size",
+          "64",
+          "--addresses",
+          "192.0.2.10",
+          "--range",
+          "1-65535"
+        ],
+        "tool_version": "2.3.0",
+        "adapter_version": "rustscan-2.4.1"
+      }
+    },
+    {
+      "id": "task-2",
+      "module": "nmap_service_detection",
+      "target": "192.0.2.10",
+      "dependencies": [
+        "task-1"
+      ],
+      "reason": "identify services on discovered open TCP ports",
+      "source_evidence_ids": [
+        "task-1-192.0.2.10-rustscan.stdout"
+      ],
+      "status": "succeeded",
+      "detail": null,
+      "started_at": "2026-12-24T12:00:02Z",
+      "finished_at": "2026-12-24T12:00:08Z",
+      "execution": {
+        "executable": "/usr/bin/nmap",
+        "args": [
+          "-sT",
+          "-Pn",
+          "-n",
+          "-sV",
+          "--version-light",
+          "-p",
+          "18080",
+          "-oX",
+          "-",
+          "192.0.2.10"
+        ],
+        "tool_version": "7.991",
+        "adapter_version": "nmap-7.99"
+      }
+    },
+    {
+      "id": "task-3",
+      "module": "dns_preparation",
+      "target": "web.lab.test",
+      "dependencies": [],
+      "reason": "pin IPv4 resolution once before web requests",
+      "source_evidence_ids": [],
+      "status": "succeeded",
+      "detail": null,
+      "started_at": "2026-12-24T12:00:08Z",
+      "finished_at": "2026-12-24T12:00:08Z",
+      "execution": null
+    },
+    {
+      "id": "task-4",
+      "module": "http_verification",
+      "target": "http://web.lab.test:18080/app/",
+      "dependencies": [
+        "task-2",
+        "task-3"
+      ],
+      "reason": "verify HTTP response using pinned IPv4 and preserved Host header",
+      "source_evidence_ids": [
+        "task-2-192.0.2.10-nmap.stdout",
+        "task-3-web-1-dns.json"
+      ],
+      "status": "succeeded",
+      "detail": null,
+      "started_at": "2026-12-24T12:00:08Z",
+      "finished_at": "2026-12-24T12:00:09Z",
+      "execution": {
+        "executable": "/usr/bin/curl",
+        "args": [
+          "-q",
+          "--silent",
+          "--show-error",
+          "--globoff",
+          "--ipv4",
+          "--http1.1",
+          "--request",
+          "GET",
+          "--url",
+          "http://web.lab.test:18080/app/"
+        ],
+        "tool_version": "curl 8.22.0",
+        "adapter_version": "curl-8.22.0"
+      }
+    },
+    {
+      "id": "task-5",
+      "module": "directory_discovery",
+      "target": "http://web.lab.test:18080/app/",
+      "dependencies": [
+        "task-4"
+      ],
+      "reason": "discover immediate child paths under approved starting URL",
+      "source_evidence_ids": [
+        "task-4-http-1.stderr"
+      ],
+      "status": "succeeded",
+      "detail": "synthetic example only; native recursion disabled",
+      "started_at": "2026-12-24T12:00:10Z",
+      "finished_at": "2026-12-24T12:00:14Z",
+      "execution": {
+        "executable": "/usr/bin/bwrap",
+        "args": [
+          "--unshare-user",
+          "--unshare-pid",
+          "--",
+          "/app/feroxbuster",
+          "--no-recursion",
+          "--url",
+          "http://web.lab.test:18080/app/"
+        ],
+        "tool_version": "2.13.1",
+        "adapter_version": "feroxbuster-2.13.1"
+      }
+    }
+  ],
+  "observations": [
+    {
+      "kind": "open_tcp_port",
+      "address": "192.0.2.10",
+      "port": 18080,
+      "evidence_id": "task-1-192.0.2.10-rustscan.stdout"
+    },
+    {
+      "kind": "service",
+      "address": "192.0.2.10",
+      "port": 18080,
+      "name": "http",
+      "method": "probed",
+      "tls": false,
+      "evidence_id": "task-2-192.0.2.10-nmap.stdout"
+    },
+    {
+      "kind": "dns_resolution",
+      "hostname": "web.lab.test",
+      "addresses": [
+        "192.0.2.10"
+      ],
+      "selected_address": "192.0.2.10",
+      "resolved_at": "2026-12-24T12:00:08Z",
+      "resolver": "getent (Debian GLIBC 2.43-7) 2.43",
+      "evidence_id": "task-3-web-1-dns.json"
+    },
+    {
+      "kind": "http_response",
+      "url": "http://web.lab.test:18080/app/",
+      "address": "192.0.2.10",
+      "status": 200,
+      "location": null,
+      "body_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "body_complete": true,
+      "classification": "distinct",
+      "reference_evidence_ids": [],
+      "evidence_id": "task-4-http-1.stderr"
+    },
+    {
+      "kind": "directory_candidate",
+      "url": "http://web.lab.test:18080/app/admin/",
+      "address": "192.0.2.10",
+      "status": 200,
+      "evidence_id": "task-5-ferox-1.stdout"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "task-1-192.0.2.10-rustscan.stdout",
+      "task_id": "task-1",
+      "path": "scan-example01/192.0.2.10-rustscan.stdout",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "location": "stdout",
+      "truncated": false
+    },
+    {
+      "id": "task-2-192.0.2.10-nmap.stdout",
+      "task_id": "task-2",
+      "path": "scan-example01/192.0.2.10-nmap.stdout",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "location": "stdout",
+      "truncated": false
+    },
+    {
+      "id": "task-3-web-1-dns.json",
+      "task_id": "task-3",
+      "path": "scan-example01/web-1-dns.json",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "location": "metadata",
+      "truncated": false
+    },
+    {
+      "id": "task-4-http-1.stderr",
+      "task_id": "task-4",
+      "path": "scan-example01/http-1.stderr",
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "location": "stderr",
+      "truncated": false
+    },
+    {
+      "id": "task-5-ferox-1.stdout",
+      "task_id": "task-5",
+      "path": "scan-example01/ferox-1.stdout",
+      "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "location": "stdout",
+      "truncated": false
+    }
+  ]
+}

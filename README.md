@@ -84,6 +84,19 @@ mergen setup --yes
 
 `mergen setup` yalnız manifestte tanımlı uyumlu Kali APT sürümlerini kurar; uyumlu paketler zaten kuruluysa değişiklik yapmadan `already_satisfied` döner. Ayrıntılar [P4 notlarındadır](docs/p4.md).
 
+## Pilot paketleme ve belgeler
+
+Release pilot arşivini (`dist/mergen-0.1.0-pilot-linux-x86_64.tar.gz` ve `.sha256`) üretmek için:
+
+```sh
+sh scripts/package-pilot.sh
+```
+
+- Kullanım kılavuzu: [docs/usage.md](docs/usage.md)
+- Üçüncü taraf lisans ve Nmap NPSL notları: [docs/licenses.md](docs/licenses.md)
+- Örnek Schema 1 rapor: [docs/example-report.json](docs/example-report.json)
+- 3 tekrarlı pilot kabul kaydı: [docs/p5.md](docs/p5.md)
+
 ## Geçmiş ve raporlar
 
 `mergen scans list`, `mergen scans show <scan-id>` ve `mergen report <scan-id> --format json` saklanan raporları gösterir. Dosyaya dışa aktarma için `--output report.json` kullanılır; mevcut dosyanın üzerine yazılmaz. `--data-dir` özel veri dizinini seçer. Varsayılan `XDG_DATA_HOME/mergen`, yoksa `$HOME/.local/share/mergen` olur. Raporlar `schema_version: 1` kullanır; kanıt yolları veri dizinine görelidir.

@@ -2,7 +2,7 @@
 
 P1 ve P2 WSL geliştirme kabulü geçti. P2, gerçek RustScan → Nmap akışında standart dışı HTTP/SSH portlarını tanımladı ve timeout'ta keşif kanıtını korudu. Tam Kali VM pilot kabulü P5'tedir. Geliştirme WSL'de, kullanıcı onayıyla yürütülüyor.
 
-P3 HTTP doğrulamayı standard profilde izole Feroxbuster, soft-404 sınıflandırma ve en çok iki alt seviye dizin keşfine bağlar. P4 ise salt okunur `mergen doctor` ve manifest tabanlı, tek onaylı, idempotent `mergen setup` komutlarını ekler. Son kodda 130 test, biçim kontrolü ve uyarısız Clippy geçti. Gerçek WSL denemelerinde `doctor`, `setup --dry-run` ve `setup --yes` (değişiklik gerekmezken no-op) çıkış 0 verdi ve olmayan veri dizinini oluşturmadı. Ayrıntılar [P4 notlarında](p4.md) ve [P3 notlarında](p3.md) tutulur.
+P0–P5 aşamalarının tamamı WSL2 `kali-linux` geliştirme ortamında doğrulandı. P5 kapsamında `v0.1.0-pilot` release paketi (`dist/mergen-0.1.0-pilot-linux-x86_64.tar.gz`), kullanım/lisans/örnek rapor dokümanları, otomasyon testleri (`p5_pilot` + 2 gerçek Bubblewrap izolasyon testi) ve 3 tekrarlı gerçek loopback pilot koşusu (sıfır hata, sıfır observer isteği, birebir normalize tekrarlanabilirlik) geçti. Ayrıntılar [P5 notlarında](p5.md), [P4 notlarında](p4.md) ve [P3 notlarında](p3.md) tutulur.
 
 | Aşama | Durum | Kapsam |
 |---|---|---|
@@ -11,7 +11,7 @@ P3 HTTP doğrulamayı standard profilde izole Feroxbuster, soft-404 sınıfland�
 | P2 — Port keşfi ve profiller | WSL geliştirme kabulü geçti | Gerçek RustScan → Nmap loopback, profil portları, bağımlılıklar, tekrar önleme, çoklu IPv4 hata testleri ve ortak Nmap hedef süresi. Tarihsel P2 teslimatı web aşaması içermez. |
 | P3 — Web keşfi | WSL geliştirme kabulü geçti | Probed HTTP(S)/açık web hedefleri, DNS pin, TLS, izole Ferox, soft-404, kontrollü iki seviye keşif ve ortak origin bütçesi. |
 | P4 — Kurulum | WSL geliştirme kabulü geçti | Salt okunur `doctor` (araç/hash/Bubblewrap smoke/wordlist/CA/izin), manifest tabanlı idempotent `setup [--dry-run] [--yes]`. |
-| P5 — Pilot | Bekliyor | Kali VM'de art arda üç tekrar, performans ölçümü, kurulum ve lisans kabulü, paket; Windows desteği kabul edilmedi. |
+| P5 — Pilot | WSL pilot kabulü geçti | 3x tekrarlı loopback pilot koşusu, bellek/süre/istek ölçümleri, release tar paketi, kullanım/lisans/örnek rapor. Temiz Kali VM sıfırdan kurulum, Nmap 7.99 ve NPSL hukuki incelemesi bekliyor. |
 
 ## Doğrulanan P1 sonucu
 
