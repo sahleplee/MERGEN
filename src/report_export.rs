@@ -281,17 +281,39 @@ pub fn render_markdown(report: &Report, lang: Lang) -> String {
     )
     .ok();
     writeln!(out).ok();
+    let md_soft404_matched: std::collections::BTreeSet<&str> = report
+        .observations
+        .iter()
+        .filter_map(|o| match o {
+            Observation::HttpResponse {
+                url,
+                classification,
+                ..
+            } if classification == "matched" => Some(url.as_str()),
+            _ => None,
+        })
+        .collect();
     let mut md_soft404 = 0usize;
+    let mut md_filtered_404: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut md_http_seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     let https: Vec<_> = report
         .observations
         .iter()
         .filter(|o| match o {
-            Observation::HttpResponse { url, .. } => {
+            Observation::HttpResponse {
+                url,
+                status,
+                classification,
+                ..
+            } => {
                 if display::is_soft404_probe_url(url) {
                     md_soft404 += 1;
                     false
+                } else if !display::is_accessible_http(*status, classification) {
+                    md_filtered_404.insert(url.as_str());
+                    false
                 } else {
-                    true
+                    md_http_seen.insert(url.as_str())
                 }
             }
             _ => false,
@@ -302,9 +324,9 @@ pub fn render_markdown(report: &Report, lang: Lang) -> String {
             out,
             "_{}_",
             if tr {
-                "HTTP yanıtı yok."
+                "Erişilebilir HTTP yanıtı yok."
             } else {
-                "No HTTP responses."
+                "No accessible HTTP responses."
             }
         )
         .ok();
@@ -367,20 +389,6 @@ pub fn render_markdown(report: &Report, lang: Lang) -> String {
             }
         }
     }
-    if md_soft404 > 0 {
-        writeln!(
-            out,
-            "\n_{}_",
-            if tr {
-                format!("Soft-404 kalibrasyonu: {md_soft404} dahili kontrol tamamlandı.")
-            } else {
-                format!("Soft-404 calibration: {md_soft404} internal probe(s) completed.")
-            }
-        )
-        .ok();
-    }
-    writeln!(out).ok();
-
     // Directory candidates
     writeln!(
         out,
@@ -393,19 +401,35 @@ pub fn render_markdown(report: &Report, lang: Lang) -> String {
     )
     .ok();
     writeln!(out).ok();
+    let mut md_dir_seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     let dir_obs: Vec<_> = report
         .observations
         .iter()
-        .filter(|o| matches!(o, Observation::DirectoryCandidate { .. }))
+        .filter(|o| match o {
+            Observation::DirectoryCandidate { url, status, .. } => {
+                if display::is_soft404_probe_url(url) {
+                    md_soft404 += 1;
+                    false
+                } else if *status == 404 || md_soft404_matched.contains(url.as_str()) {
+                    md_filtered_404.insert(url.as_str());
+                    false
+                } else if md_http_seen.contains(url.as_str()) && !display::is_non_root_url(url) {
+                    false
+                } else {
+                    md_dir_seen.insert(url.as_str())
+                }
+            }
+            _ => false,
+        })
         .collect();
     if dir_obs.is_empty() {
         writeln!(
             out,
             "_{}_",
             if tr {
-                "Dizin adayı yok."
+                "Erişilebilir dizin adayı yok."
             } else {
-                "No directory candidates."
+                "No accessible directory candidates."
             }
         )
         .ok();
@@ -415,6 +439,9 @@ pub fn render_markdown(report: &Report, lang: Lang) -> String {
                 writeln!(out, "- `{status}` `{}`", escape_md(url)).ok();
             }
         }
+    }
+    if let Some(note) = display::format_filtered_web_note(md_filtered_404.len(), md_soft404, lang) {
+        writeln!(out, "\n_{}_", escape_md(&note)).ok();
     }
     writeln!(out).ok();
 
@@ -734,17 +761,39 @@ code{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.82re
         }
     )
     .ok();
+    let html_soft404_matched: std::collections::BTreeSet<&str> = report
+        .observations
+        .iter()
+        .filter_map(|o| match o {
+            Observation::HttpResponse {
+                url,
+                classification,
+                ..
+            } if classification == "matched" => Some(url.as_str()),
+            _ => None,
+        })
+        .collect();
     let mut html_soft404 = 0usize;
+    let mut html_filtered_404: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut html_http_seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     let https: Vec<_> = report
         .observations
         .iter()
         .filter(|o| match o {
-            Observation::HttpResponse { url, .. } => {
+            Observation::HttpResponse {
+                url,
+                status,
+                classification,
+                ..
+            } => {
                 if display::is_soft404_probe_url(url) {
                     html_soft404 += 1;
                     false
+                } else if !display::is_accessible_http(*status, classification) {
+                    html_filtered_404.insert(url.as_str());
+                    false
                 } else {
-                    true
+                    html_http_seen.insert(url.as_str())
                 }
             }
             _ => false,
@@ -755,9 +804,9 @@ code{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.82re
             out,
             "<p class=\"muted\">{}</p>",
             if tr {
-                "HTTP yanıtı yok."
+                "Erişilebilir HTTP yanıtı yok."
             } else {
-                "No HTTP responses."
+                "No accessible HTTP responses."
             }
         )
         .ok();
@@ -809,19 +858,6 @@ code{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.82re
         }
         writeln!(out, "</tbody></table>").ok();
     }
-    if html_soft404 > 0 {
-        writeln!(
-            out,
-            "<p class=\"muted\">{}</p>",
-            if tr {
-                format!("Soft-404 kalibrasyonu: {html_soft404} dahili kontrol tamamlandı.")
-            } else {
-                format!("Soft-404 calibration: {html_soft404} internal probe(s) completed.")
-            }
-        )
-        .ok();
-    }
-
     // Directories
     writeln!(
         out,
@@ -833,19 +869,35 @@ code{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.82re
         }
     )
     .ok();
+    let mut html_dir_seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     let dir_obs: Vec<_> = report
         .observations
         .iter()
-        .filter(|o| matches!(o, Observation::DirectoryCandidate { .. }))
+        .filter(|o| match o {
+            Observation::DirectoryCandidate { url, status, .. } => {
+                if display::is_soft404_probe_url(url) {
+                    html_soft404 += 1;
+                    false
+                } else if *status == 404 || html_soft404_matched.contains(url.as_str()) {
+                    html_filtered_404.insert(url.as_str());
+                    false
+                } else if html_http_seen.contains(url.as_str()) && !display::is_non_root_url(url) {
+                    false
+                } else {
+                    html_dir_seen.insert(url.as_str())
+                }
+            }
+            _ => false,
+        })
         .collect();
     if dir_obs.is_empty() {
         writeln!(
             out,
             "<p class=\"muted\">{}</p>",
             if tr {
-                "Dizin adayı yok."
+                "Erişilebilir dizin adayı yok."
             } else {
-                "No directory candidates."
+                "No accessible directory candidates."
             }
         )
         .ok();
@@ -862,6 +914,11 @@ code{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.82re
             }
         }
         writeln!(out, "</ul>").ok();
+    }
+    if let Some(note) =
+        display::format_filtered_web_note(html_filtered_404.len(), html_soft404, lang)
+    {
+        writeln!(out, "<p class=\"muted\">{}</p>", escape_html(&note)).ok();
     }
 
     // CVE table

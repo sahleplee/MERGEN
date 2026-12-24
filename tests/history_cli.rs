@@ -129,3 +129,94 @@ fn dry_run_leaves_data_path_absent_and_history_uses_absolute_xdg() {
         .unwrap();
     assert_eq!(relative.status.code(), Some(2));
 }
+
+#[test]
+fn scans_delete_requires_yes_noninteractive_and_removes_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("mergen");
+    let mut store = Store::open(&data).unwrap();
+    for id in ["scan-a", "scan-b"] {
+        store
+            .save(&Report {
+                schema_version: REPORT_SCHEMA_VERSION,
+                scan: Scan {
+                    id: id.into(),
+                    modules: vec![],
+                    scope: Scope::parse(Some("192.0.2.10"), None).unwrap(),
+                    profile: Profile::Standard,
+                    limits: Profile::Standard.limits(),
+                    insecure_tls: false,
+                    status: ScanStatus::Completed,
+                    started_at: "2026-11-14T00:00:00Z".into(),
+                    finished_at: Some("2026-11-14T00:01:00Z".into()),
+                },
+                tasks: vec![],
+                observations: vec![],
+                evidence: vec![],
+                findings: vec![],
+            })
+            .unwrap();
+        let ev = data.join(id);
+        fs::create_dir(&ev).unwrap();
+        fs::write(ev.join("raw.txt"), b"ok").unwrap();
+    }
+    drop(store);
+
+    let cli = || {
+        let mut cmd = command();
+        cmd.arg("--data-dir").arg(&data);
+        cmd
+    };
+
+    // Non-TTY without --yes must fail with exit 2 and keep data intact.
+    let refused = cli()
+        .args(["scans", "delete", "scan-a"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(data.join("scan-a").exists());
+
+    // Missing scan returns exit 1.
+    let missing = cli()
+        .args(["scans", "delete", "scan-missing", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+
+    // Delete single scan with --yes --json.
+    let del_one = json(
+        cli()
+            .args(["scans", "delete", "scan-a", "--yes", "--json"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(del_one["count"], 1);
+    assert_eq!(del_one["deleted"], serde_json::json!(["scan-a"]));
+    assert!(!data.join("scan-a").exists());
+    assert!(data.join("scan-b").exists());
+
+    // Delete all without --yes fails with exit 2.
+    let refused_all = cli()
+        .args(["scans", "delete", "--all"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(refused_all.status.code(), Some(2));
+    assert!(data.join("scan-b").exists());
+
+    // Delete all with --yes --json clears everything.
+    let del_all = json(
+        cli()
+            .args(["scans", "delete", "--all", "--yes", "--json"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(del_all["count"], 1);
+    assert_eq!(del_all["deleted"], serde_json::json!(["scan-b"]));
+    assert!(!data.join("scan-b").exists());
+    assert_eq!(
+        json(cli().args(["scans", "list", "--json"]).output().unwrap()),
+        serde_json::json!([])
+    );
+}

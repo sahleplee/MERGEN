@@ -938,6 +938,51 @@ pub fn is_soft404_probe_url(url: &str) -> bool {
     url.contains("/__mergen_missing_")
 }
 
+/// Returns true when an HTTP observation represents an accessible endpoint
+/// rather than a hard 404 or a soft-404 matched response.
+pub fn is_accessible_http(status: u16, classification: &str) -> bool {
+    status != 404 && classification != "matched"
+}
+
+/// Returns a concise localized note summarizing filtered 404/soft-404 paths
+/// and internal soft-404 calibration probes.
+pub fn format_filtered_web_note(
+    filtered_404: usize,
+    soft404_probes: usize,
+    lang: Lang,
+) -> Option<String> {
+    if filtered_404 == 0 && soft404_probes == 0 {
+        return None;
+    }
+    let tr = lang.is_tr();
+    let msg = match (filtered_404, soft404_probes, tr) {
+        (n, 0, true) => format!("Filtrelenen 404 / soft-404: {n} yol; ham JSON raporda saklıdır."),
+        (0, m, true) => format!(
+            "Soft-404 kalibrasyonu: {m} dahili kontrol gizlendi; ham JSON raporda saklıdır."
+        ),
+        (n, m, true) => format!(
+            "Filtrelenen 404 / soft-404: {n} yol (+ {m} kalibrasyon kontrolü); ham JSON raporda saklıdır."
+        ),
+        (n, 0, false) => {
+            format!("Filtered 404 / soft-404: {n} path(s); preserved in raw JSON report.")
+        }
+        (0, m, false) => format!(
+            "Soft-404 calibration: {m} internal probe(s) hidden; preserved in raw JSON report."
+        ),
+        (n, m, false) => format!(
+            "Filtered 404 / soft-404: {n} path(s) (+ {m} calibration probe(s)); preserved in raw JSON report."
+        ),
+    };
+    Some(msg)
+}
+
+/// Returns true when a URL has a non-root path component (e.g. `/admin`, `/api/`).
+pub fn is_non_root_url(url: &str) -> bool {
+    url::Url::parse(url)
+        .map(|u| u.path() != "/" && !u.path().is_empty())
+        .unwrap_or(false)
+}
+
 pub fn render_scan_summary(report: &Report, lang: Lang) -> String {
     let mut out = String::new();
     let tr = lang.is_tr();
@@ -1357,11 +1402,35 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
         }
     }
 
-    let mut soft404_probes = 0usize;
-    let http_records: Vec<_> = report
+    let soft404_matched_urls: std::collections::BTreeSet<&str> = report
         .observations
         .iter()
         .filter_map(|o| match o {
+            Observation::HttpResponse {
+                url,
+                classification,
+                ..
+            } if classification == "matched" => Some(url.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    struct MergedWebEntry<'a> {
+        url: &'a str,
+        status: u16,
+        location: Option<&'a str>,
+        classification: &'a str,
+        security_info: Option<&'a crate::model::HttpSecurityInfo>,
+        is_dir: bool,
+    }
+
+    let mut soft404_probes = 0usize;
+    let mut filtered_404_urls: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut web_map: std::collections::BTreeMap<&str, MergedWebEntry<'_>> =
+        std::collections::BTreeMap::new();
+
+    for obs in &report.observations {
+        match obs {
             Observation::HttpResponse {
                 url,
                 status,
@@ -1372,44 +1441,116 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
             } => {
                 if is_soft404_probe_url(url) {
                     soft404_probes += 1;
-                    None
-                } else {
-                    Some((
-                        url.as_str(),
-                        *status,
-                        location.as_deref(),
-                        classification.as_str(),
-                        security_info.as_ref(),
-                    ))
+                    continue;
+                }
+                if !is_accessible_http(*status, classification) {
+                    filtered_404_urls.insert(url.as_str());
+                    continue;
+                }
+                let entry = web_map.entry(url.as_str()).or_insert(MergedWebEntry {
+                    url: url.as_str(),
+                    status: *status,
+                    location: location.as_deref(),
+                    classification: classification.as_str(),
+                    security_info: security_info.as_ref(),
+                    is_dir: false,
+                });
+                entry.status = *status;
+                if location.is_some() {
+                    entry.location = location.as_deref();
+                }
+                if !classification.is_empty() {
+                    entry.classification = classification.as_str();
+                }
+                if security_info.is_some() {
+                    entry.security_info = security_info.as_ref();
                 }
             }
-            _ => None,
-        })
-        .collect();
-    if !http_records.is_empty() || soft404_probes > 0 {
+            Observation::DirectoryCandidate { url, status, .. } => {
+                if is_soft404_probe_url(url) {
+                    soft404_probes += 1;
+                    continue;
+                }
+                if *status == 404 || soft404_matched_urls.contains(url.as_str()) {
+                    filtered_404_urls.insert(url.as_str());
+                    continue;
+                }
+                let non_root = is_non_root_url(url);
+                let entry = web_map.entry(url.as_str()).or_insert(MergedWebEntry {
+                    url: url.as_str(),
+                    status: *status,
+                    location: None,
+                    classification: "",
+                    security_info: None,
+                    is_dir: true,
+                });
+                if non_root {
+                    entry.is_dir = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut web_entries: Vec<MergedWebEntry<'_>> = web_map.into_values().collect();
+    web_entries.sort_by_key(|e| {
+        let rank = match e.status {
+            200..=299 => 0,
+            300..=399 => 1,
+            401 | 403 => 2,
+            400..=499 => 3,
+            _ => 4,
+        };
+        (rank, e.url)
+    });
+
+    if !web_entries.is_empty() || !filtered_404_urls.is_empty() || soft404_probes > 0 {
         writeln!(out).ok();
         writeln!(
             out,
             "{}",
             style_title(if tr {
-                "HTTP Yanıtları:"
+                "Erişilebilir HTTP Yolları ve Dizinler:"
             } else {
-                "HTTP Responses:"
+                "Accessible HTTP Paths and Directories:"
             })
         )
         .ok();
-        for (url, status, location, class, sec) in http_records {
-            let status_tag = format!("[{status}]");
-            let styled_status = match status {
+        if web_entries.is_empty() {
+            writeln!(
+                out,
+                "  {}",
+                style_dim(if tr {
+                    "Erişilebilir HTTP yolu veya dizin bulunmadı."
+                } else {
+                    "No accessible HTTP paths or directories found."
+                })
+            )
+            .ok();
+        }
+        let mut seen_sec_origins = std::collections::BTreeSet::new();
+        for entry in web_entries {
+            let status_tag = format!("[{}]", entry.status);
+            let styled_status = match entry.status {
                 200..=299 => style_ok(&status_tag),
                 300..=399 | 401 | 403 => style_warn(&status_tag),
                 _ => style_dim(&status_tag),
             };
-            let mut line = format!(
-                "  - {styled_status} {url} ({})",
-                classification_label(class, lang)
-            );
-            if let Some(loc) = location {
+            let kind = match (entry.is_dir, tr) {
+                (true, true) => "DİZİN",
+                (true, false) => "DIR",
+                (false, _) => "HTTP",
+            };
+            let mut line = format!("  - {styled_status} [{kind}] {}", entry.url);
+            if !entry.classification.is_empty() && entry.classification != "unclassified" {
+                write!(
+                    line,
+                    " ({})",
+                    classification_label(entry.classification, lang)
+                )
+                .ok();
+            }
+            if let Some(loc) = entry.location {
                 write!(
                     line,
                     " -> {}: {loc}",
@@ -1422,70 +1563,42 @@ pub fn render_report_text(report: &Report, lang: Lang) -> String {
                 .ok();
             }
             writeln!(out, "{line}").ok();
-            if let Some(info) = sec {
-                if !info.technologies.is_empty() {
-                    writeln!(
-                        out,
-                        "      {}: {}",
-                        if tr { "Teknoloji" } else { "Tech" },
-                        info.technologies.join(", ")
-                    )
-                    .ok();
-                }
-                if !info.missing_headers.is_empty() {
-                    writeln!(
-                        out,
-                        "      {}: {}",
-                        if tr {
-                            "Eksik başlık"
-                        } else {
-                            "Missing headers"
-                        },
-                        info.missing_headers.join(", ")
-                    )
-                    .ok();
-                }
-                for c in &info.cookie_issues {
-                    writeln!(out, "      {}: {c}", if tr { "Çerez" } else { "Cookie" }).ok();
+            if let Some(info) = entry.security_info {
+                let origin = url::Url::parse(entry.url)
+                    .map(|u| u.origin().ascii_serialization())
+                    .unwrap_or_else(|_| entry.url.to_owned());
+                if seen_sec_origins.insert(origin) {
+                    if !info.technologies.is_empty() {
+                        writeln!(
+                            out,
+                            "      {}: {}",
+                            if tr { "Teknoloji" } else { "Tech" },
+                            info.technologies.join(", ")
+                        )
+                        .ok();
+                    }
+                    if !info.missing_headers.is_empty() {
+                        writeln!(
+                            out,
+                            "      {}: {}",
+                            if tr {
+                                "Eksik başlık"
+                            } else {
+                                "Missing headers"
+                            },
+                            info.missing_headers.join(", ")
+                        )
+                        .ok();
+                    }
+                    for c in &info.cookie_issues {
+                        writeln!(out, "      {}: {c}", if tr { "Çerez" } else { "Cookie" }).ok();
+                    }
                 }
             }
         }
-        if soft404_probes > 0 {
-            writeln!(
-                out,
-                "  {}",
-                style_dim(&if tr {
-                    format!("Soft-404 kalibrasyonu: {soft404_probes} kontrol tamamlandı")
-                } else {
-                    format!("Soft-404 calibration: {soft404_probes} probe(s) completed")
-                })
-            )
-            .ok();
-        }
-    }
-
-    let dir_records: Vec<_> = report
-        .observations
-        .iter()
-        .filter_map(|o| match o {
-            Observation::DirectoryCandidate { url, status, .. } => Some((url.as_str(), *status)),
-            _ => None,
-        })
-        .collect();
-    if !dir_records.is_empty() {
-        writeln!(out).ok();
-        writeln!(
-            out,
-            "{}",
-            if tr {
-                "Dizin Adayları (Feroxbuster):"
-            } else {
-                "Directory Candidates (Feroxbuster):"
-            }
-        )
-        .ok();
-        for (url, status) in dir_records {
-            writeln!(out, "  - [{status}] {url}").ok();
+        if let Some(note) = format_filtered_web_note(filtered_404_urls.len(), soft404_probes, lang)
+        {
+            writeln!(out, "  {}", style_dim(&note)).ok();
         }
     }
 

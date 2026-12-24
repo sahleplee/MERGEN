@@ -17,7 +17,7 @@ use std::{
             fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         },
     },
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -32,6 +32,7 @@ const MAX_RECOVERED_EVIDENCE_BYTES: u64 = 8 * 1024 * 1024;
 pub struct Store {
     db: Connection,
     directory: File,
+    dir_path: PathBuf,
     _writer_lock: File,
 }
 
@@ -72,6 +73,7 @@ impl Store {
         Ok(Self {
             db,
             directory: directory_fd,
+            dir_path: directory.to_path_buf(),
             _writer_lock: writer_lock,
         })
     }
@@ -124,6 +126,41 @@ impl Store {
         Ok(scans)
     }
 
+    /// Deletes a single scan snapshot from SQLite and removes its evidence directory safely.
+    /// Returns `Ok(true)` if a row was deleted, or `Ok(false)` if no matching scan existed.
+    pub fn delete(&mut self, id: &str) -> Result<bool> {
+        validate_scan_id(id)?;
+        let deleted = self
+            .db
+            .execute("DELETE FROM scans WHERE id = ?1", params![id])?;
+        if deleted > 0 {
+            remove_scan_evidence_dir(&self.dir_path, id)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Deletes all scan snapshots and their evidence directories, then compacts SQLite.
+    /// Returns the list of deleted scan IDs.
+    pub fn delete_all(&mut self) -> Result<Vec<String>> {
+        let transaction = self.db.transaction()?;
+        let ids: Vec<String> = {
+            let mut statement = transaction.prepare("SELECT id FROM scans ORDER BY id")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        transaction.execute("DELETE FROM scans", [])?;
+        transaction.commit()?;
+        for id in &ids {
+            if validate_scan_id(id).is_ok() {
+                remove_scan_evidence_dir(&self.dir_path, id)?;
+            }
+        }
+        self.db.execute_batch("VACUUM;")?;
+        Ok(ids)
+    }
+
     /// Call once at startup while holding the writer lock.
     pub fn recover_interrupted(&mut self, finished_at: &str) -> Result<usize> {
         if finished_at.len() > MAX_RECOVERY_TIMESTAMP_JSON_BYTES
@@ -173,6 +210,36 @@ impl Store {
         }
         transaction.commit()?;
         Ok(recovered)
+    }
+}
+
+fn validate_scan_id(id: &str) -> Result<()> {
+    if id.is_empty() || id.chars().any(char::is_control) {
+        return Err("invalid scan ID".into());
+    }
+    let mut components = Path::new(id).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) if id != "." && id != ".." => Ok(()),
+        _ => Err("invalid scan ID: must be a single normal path segment".into()),
+    }
+}
+
+fn remove_scan_evidence_dir(base_dir: &Path, id: &str) -> Result<bool> {
+    validate_scan_id(id)?;
+    let target = base_dir.join(id);
+    match fs::symlink_metadata(&target) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err("refusing to remove symlinked scan evidence path".into());
+            }
+            if !metadata.is_dir() {
+                return Err("scan evidence path is not a directory".into());
+            }
+            fs::remove_dir_all(&target)?;
+            Ok(true)
+        }
     }
 }
 

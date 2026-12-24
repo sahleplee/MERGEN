@@ -232,6 +232,18 @@ enum ScansCommand {
         /// Yeni tarama ID'si.
         new_scan_id: String,
     },
+    /// Kayıtlı bir taramayı (veya --all ile tüm geçmişi) ve kanıt klasörünü siler.
+    Delete {
+        /// Silinecek tarama ID'si.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        scan_id: Option<String>,
+        /// Tüm kayıtlı taramaları siler.
+        #[arg(long)]
+        all: bool,
+        /// Onay sormadan doğrudan siler.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -959,6 +971,191 @@ fn run(
                 writeln!(stdout).map_err(runtime)
             } else {
                 print!("{}", display::render_scan_diff(&d, lang));
+                Ok(())
+            }
+        }
+        Command::Scans {
+            command: ScansCommand::Delete { scan_id, all, yes },
+        } => {
+            let directory = history_directory(data_dir.clone(), lang)?;
+            if !directory.exists() {
+                if all {
+                    if json {
+                        println!("{}", json!({ "deleted": Vec::<String>::new(), "count": 0 }));
+                    } else {
+                        println!(
+                            "{}",
+                            if tr {
+                                "Silinecek kayıtlı tarama yok."
+                            } else {
+                                "No saved scans to delete."
+                            }
+                        );
+                    }
+                    return Ok(());
+                }
+                let id = scan_id.unwrap_or_default();
+                return Err((
+                    1,
+                    if tr {
+                        format!("{id:?} tarama ID'si bulunamadı")
+                    } else {
+                        format!("scan ID {id:?} was not found")
+                    },
+                ));
+            }
+            let mut store = open_history(data_dir, lang)?;
+            if all {
+                let scans = store.list().map_err(runtime)?;
+                if scans.is_empty() {
+                    if json {
+                        println!("{}", json!({ "deleted": Vec::<String>::new(), "count": 0 }));
+                    } else {
+                        println!(
+                            "{}",
+                            if tr {
+                                "Silinecek kayıtlı tarama yok."
+                            } else {
+                                "No saved scans to delete."
+                            }
+                        );
+                    }
+                    return Ok(());
+                }
+                if !yes {
+                    if !io::stdin().is_terminal() {
+                        return Err((
+                            2,
+                            if tr {
+                                "etkileşimsiz silme için --yes gerekir".into()
+                            } else {
+                                "non-interactive deletion requires --yes".into()
+                            },
+                        ));
+                    }
+                    print!(
+                        "{}",
+                        if tr {
+                            format!(
+                                "{} adet kayıtlı tarama ve kanıt klasörleri kalıcı olarak silinsin mi? [e/H] ",
+                                scans.len()
+                            )
+                        } else {
+                            format!(
+                                "Permanently delete {} saved scan(s) and their evidence directories? [y/N] ",
+                                scans.len()
+                            )
+                        }
+                    );
+                    io::stdout().flush().map_err(runtime)?;
+                    let mut answer = String::new();
+                    io::stdin().read_line(&mut answer).map_err(runtime)?;
+                    if !matches!(
+                        answer.trim(),
+                        "e" | "E" | "evet" | "EVET" | "y" | "Y" | "yes" | "YES"
+                    ) {
+                        return Err((
+                            130,
+                            if tr {
+                                "tarama silme iptal edildi".into()
+                            } else {
+                                "scan deletion declined".into()
+                            },
+                        ));
+                    }
+                }
+                let deleted = store.delete_all().map_err(runtime)?;
+                if json {
+                    let count = deleted.len();
+                    println!("{}", json!({ "deleted": deleted, "count": count }));
+                } else {
+                    println!(
+                        "{}",
+                        if tr {
+                            format!("{} tarama ve kanıt klasörleri silindi.", deleted.len())
+                        } else {
+                            format!(
+                                "Deleted {} scan(s) and their evidence directories.",
+                                deleted.len()
+                            )
+                        }
+                    );
+                }
+                Ok(())
+            } else {
+                let id = scan_id.ok_or_else(|| {
+                    (
+                        2,
+                        if tr {
+                            "tarama ID'si veya --all gereklidir".into()
+                        } else {
+                            "scan ID or --all is required".into()
+                        },
+                    )
+                })?;
+                if store.load(&id).map_err(runtime)?.is_none() {
+                    return Err((
+                        1,
+                        if tr {
+                            format!("{id:?} tarama ID'si bulunamadı")
+                        } else {
+                            format!("scan ID {id:?} was not found")
+                        },
+                    ));
+                }
+                if !yes {
+                    if !io::stdin().is_terminal() {
+                        return Err((
+                            2,
+                            if tr {
+                                "etkileşimsiz silme için --yes gerekir".into()
+                            } else {
+                                "non-interactive deletion requires --yes".into()
+                            },
+                        ));
+                    }
+                    print!(
+                        "{}",
+                        if tr {
+                            format!(
+                                "{id} taraması ve kanıt klasörü kalıcı olarak silinsin mi? [e/H] "
+                            )
+                        } else {
+                            format!(
+                                "Permanently delete scan {id} and its evidence directory? [y/N] "
+                            )
+                        }
+                    );
+                    io::stdout().flush().map_err(runtime)?;
+                    let mut answer = String::new();
+                    io::stdin().read_line(&mut answer).map_err(runtime)?;
+                    if !matches!(
+                        answer.trim(),
+                        "e" | "E" | "evet" | "EVET" | "y" | "Y" | "yes" | "YES"
+                    ) {
+                        return Err((
+                            130,
+                            if tr {
+                                "tarama silme iptal edildi".into()
+                            } else {
+                                "scan deletion declined".into()
+                            },
+                        ));
+                    }
+                }
+                store.delete(&id).map_err(|e| (2, e.to_string()))?;
+                if json {
+                    println!("{}", json!({ "deleted": [id], "count": 1 }));
+                } else {
+                    println!(
+                        "{}",
+                        if tr {
+                            format!("Tarama silindi: {id}")
+                        } else {
+                            format!("Deleted scan: {id}")
+                        }
+                    );
+                }
                 Ok(())
             }
         }

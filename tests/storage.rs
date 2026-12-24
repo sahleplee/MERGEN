@@ -175,3 +175,46 @@ fn export_is_no_clobber_and_cleans_up_after_errors() {
     assert_eq!(fs::read(&output).unwrap(), original);
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn delete_and_delete_all_remove_rows_and_evidence_dirs_safely() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("data");
+    let mut store = Store::open(&data).unwrap();
+
+    let mut r1 = report();
+    r1.scan.id = "scan-one".into();
+    let mut r2 = report();
+    r2.scan.id = "scan-two".into();
+    store.save(&r1).unwrap();
+    store.save(&r2).unwrap();
+
+    let ev1 = data.join("scan-one");
+    let ev2 = data.join("scan-two");
+    fs::create_dir(&ev1).unwrap();
+    fs::write(ev1.join("nmap.stdout"), b"ev1").unwrap();
+    fs::create_dir(&ev2).unwrap();
+    fs::write(ev2.join("nmap.stdout"), b"ev2").unwrap();
+
+    // Path traversal / invalid IDs must be rejected.
+    assert!(store.delete("../escape").is_err());
+    assert!(store.delete("a/b").is_err());
+    assert!(store.delete("..").is_err());
+    assert!(store.delete("").is_err());
+
+    // Delete nonexistent returns Ok(false).
+    assert!(!store.delete("scan-missing").unwrap());
+
+    // Delete scan-one removes row + evidence dir, leaves scan-two intact.
+    assert!(store.delete("scan-one").unwrap());
+    assert!(store.load("scan-one").unwrap().is_none());
+    assert!(!ev1.exists());
+    assert!(store.load("scan-two").unwrap().is_some());
+    assert!(ev2.exists());
+
+    // Delete all removes remaining scan + evidence dir.
+    let deleted = store.delete_all().unwrap();
+    assert_eq!(deleted, vec!["scan-two".to_owned()]);
+    assert!(store.list().unwrap().is_empty());
+    assert!(!ev2.exists());
+}

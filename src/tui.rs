@@ -86,6 +86,7 @@ pub enum Modal {
     Diff,
     ConfirmCveUpdate,
     ConfirmCvePurge,
+    ConfirmDeleteScan(String),
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +103,7 @@ pub enum AppAction {
     SavePreset(Preset),
     StartCveUpdate,
     RunCvePurge,
+    DeleteScan(String),
 }
 
 pub struct ScanForm {
@@ -494,6 +496,29 @@ impl App {
                 }
                 return None;
             }
+            Modal::ConfirmDeleteScan(ref id) => {
+                match key.code {
+                    KeyCode::Enter
+                    | KeyCode::Char('e')
+                    | KeyCode::Char('E')
+                    | KeyCode::Char('y')
+                    | KeyCode::Char('Y') => {
+                        let scan_id = id.clone();
+                        self.modal = Modal::None;
+                        return Some(AppAction::DeleteScan(scan_id));
+                    }
+                    KeyCode::Esc
+                    | KeyCode::Char('n')
+                    | KeyCode::Char('N')
+                    | KeyCode::Char('h')
+                    | KeyCode::Char('H')
+                    | KeyCode::Char('q') => {
+                        self.modal = Modal::None;
+                    }
+                    _ => {}
+                }
+                return None;
+            }
             Modal::None => {}
         }
 
@@ -825,6 +850,23 @@ impl App {
                     });
                     return Some(AppAction::ComputeDiff(old_id, new_id));
                 }
+                KeyCode::Char('x') | KeyCode::Char('X') | KeyCode::Delete
+                    if !self.history.scans.is_empty() =>
+                {
+                    if self.live.running {
+                        self.history.status_msg = Some(
+                            if self.lang.is_tr() {
+                                "Aktif tarama sürerken geçmiş silinemez"
+                            } else {
+                                "Cannot delete history while a scan is running"
+                            }
+                            .into(),
+                        );
+                    } else {
+                        let id = self.history.scans[self.history.selected].id.clone();
+                        self.modal = Modal::ConfirmDeleteScan(id);
+                    }
+                }
                 _ => {}
             },
         }
@@ -902,13 +944,14 @@ impl App {
         }
         self.draw_footer(frame, chunks[2]);
 
-        match self.modal {
+        match &self.modal {
             Modal::None => {}
             Modal::Help => self.draw_help_modal(frame, area),
             Modal::ConfirmScan => self.draw_confirm_modal(frame, area),
             Modal::Diff => self.draw_diff_modal(frame, area),
             Modal::ConfirmCveUpdate => self.draw_cve_confirm_modal(frame, area, false),
             Modal::ConfirmCvePurge => self.draw_cve_confirm_modal(frame, area, true),
+            Modal::ConfirmDeleteScan(id) => self.draw_delete_scan_modal(frame, area, id),
         }
     }
 
@@ -1730,9 +1773,9 @@ impl App {
         };
         let detail = Paragraph::new(detail_lines)
             .block(Block::default().borders(Borders::ALL).title(if tr {
-                " Detaylar  [←/→] Sekme  [e] JSON  [h] HTML  [m] MD  [n] Tekrar  [d] Fark "
+                " Detaylar  [←/→] Sekme  [e] JSON  [h] HTML  [m] MD  [n] Tekrar  [d] Fark  [x] Sil "
             } else {
-                " Details   [←/→] Tab    [e] JSON  [h] HTML  [m] MD  [n] Re-run  [d] Diff "
+                " Details   [←/→] Tab    [e] JSON  [h] HTML  [m] MD  [n] Re-run  [d] Diff  [x] Delete "
             }))
             .wrap(Wrap { trim: false })
             .scroll((self.history.detail_scroll, 0));
@@ -1742,7 +1785,7 @@ impl App {
     fn format_history_lines(&self, rep: &Report) -> Vec<Line<'static>> {
         let tr = self.lang.is_tr();
         let port_services = unique_port_services(rep);
-        let (web_entries, soft404_count) = accessible_web_entries(rep);
+        let (web_entries, filtered_404_count, soft404_count) = accessible_web_entries(rep);
         let mut lines: Vec<Line<'static>> = Vec::new();
 
         match self.history.sub_tab {
@@ -1989,17 +2032,11 @@ impl App {
                         )));
                     }
                 }
-                if soft404_count > 0 {
+                if let Some(note) =
+                    display::format_filtered_web_note(filtered_404_count, soft404_count, self.lang)
+                {
                     lines.push(Line::from(Span::styled(
-                        if tr {
-                            format!(
-                                "  (Soft-404 kalibrasyonu: {soft404_count} dahili kontrol gizlendi)"
-                            )
-                        } else {
-                            format!(
-                                "  (Soft-404 calibration: {soft404_count} internal probe(s) hidden)"
-                            )
-                        },
+                        format!("  ({note})"),
                         Style::default().fg(Color::DarkGray),
                     )));
                 }
@@ -2105,9 +2142,9 @@ impl App {
                 if web_entries.is_empty() {
                     lines.push(Line::from(Span::styled(
                         if tr {
-                            "  HTTP yanıtı veya dizin adayı yok."
+                            "  Erişilebilir HTTP yolu veya dizin bulunmadı."
                         } else {
-                            "  No HTTP responses or directory candidates."
+                            "  No accessible HTTP paths or directories found."
                         },
                         Style::default().fg(Color::DarkGray),
                     )));
@@ -2236,18 +2273,12 @@ impl App {
                     )));
                     lines.extend(sec_lines);
                 }
-                if soft404_count > 0 {
+                if let Some(note) =
+                    display::format_filtered_web_note(filtered_404_count, soft404_count, self.lang)
+                {
                     lines.push(Line::from(""));
                     lines.push(Line::from(Span::styled(
-                        if tr {
-                            format!(
-                                "Soft-404 kalibrasyonu: {soft404_count} dahili kontrol tamamlandı (gürültüyü önlemek için gizlendi)."
-                            )
-                        } else {
-                            format!(
-                                "Soft-404 calibration: {soft404_count} internal probe(s) completed (hidden to reduce noise)."
-                            )
-                        },
+                        note,
                         Style::default().fg(Color::DarkGray),
                     )));
                 }
@@ -2808,6 +2839,34 @@ impl App {
         frame.render_widget(p, popup);
     }
 
+    fn draw_delete_scan_modal(&self, frame: &mut Frame, area: Rect, scan_id: &str) {
+        let tr = self.lang.is_tr();
+        let popup = centered_rect(64, 34, area);
+        frame.render_widget(Clear, popup);
+        let body = if tr {
+            format!(
+                "{scan_id} taraması veritabanından ve kanıt klasöründen kalıcı olarak silinecek.\n\n[Enter / E] Sil     [Esc / H] İptal"
+            )
+        } else {
+            format!(
+                "Scan {scan_id} and its evidence directory will be permanently deleted.\n\n[Enter / Y] Delete  [Esc / N] Cancel"
+            )
+        };
+        let p = Paragraph::new(body)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(if tr {
+                        " Taramayı Sil "
+                    } else {
+                        " Delete Scan "
+                    })
+                    .border_style(Style::default().fg(Color::Red)),
+            )
+            .wrap(Wrap { trim: false });
+        frame.render_widget(p, popup);
+    }
+
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
         let tr = self.lang.is_tr();
         let text = if tr {
@@ -2839,6 +2898,7 @@ c             : Çalışan taramayı iptal et
 e / h / m     : Seçili raporu JSON / HTML / Markdown aktar
 n             : Seçili taramayı Yeni Tarama formuna yükle
 b / d         : Fark bazı seç / iki taramayı karşılaştır
+x / Delete    : Seçili taramayı sil (3: Geçmiş)
 / , u , x     : CVE ara / güncelle / temizle (5: CVE)
 ? / Esc       : Bu yardım penceresini aç/kapat
 q / Ctrl+C    : Çıkış (tarama varsa önce iptal ister)"
@@ -2858,6 +2918,7 @@ c             : Cancel running scan
 e / h / m     : Export selected report as JSON / HTML / MD
 n             : Load selected scan into New Scan form
 b / d         : Set diff baseline / compare two scans
+x / Delete    : Delete selected scan (3: History)
 / , u , x     : CVE search / update / purge (5: CVE)
 ? / Esc       : Toggle this help modal
 q / Ctrl+C    : Quit (cancels active scan first)"
@@ -3150,10 +3211,24 @@ fn unique_port_services(rep: &Report) -> Vec<PortServiceSummary> {
     map.into_values().collect()
 }
 
-fn accessible_web_entries(rep: &Report) -> (Vec<WebEntry>, usize) {
-    let mut soft404_count = 0usize;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut entries = Vec::new();
+fn accessible_web_entries(rep: &Report) -> (Vec<WebEntry>, usize, usize) {
+    let soft404_matched_urls: std::collections::BTreeSet<&str> = rep
+        .observations
+        .iter()
+        .filter_map(|o| match o {
+            Observation::HttpResponse {
+                url,
+                classification,
+                ..
+            } if classification == "matched" => Some(url.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut soft404_probe_count = 0usize;
+    let mut filtered_404_urls: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    let mut by_url: std::collections::BTreeMap<String, WebEntry> =
+        std::collections::BTreeMap::new();
     for obs in &rep.observations {
         match obs {
             Observation::HttpResponse {
@@ -3165,24 +3240,43 @@ fn accessible_web_entries(rep: &Report) -> (Vec<WebEntry>, usize) {
                 ..
             } => {
                 if display::is_soft404_probe_url(url) {
-                    soft404_count += 1;
+                    soft404_probe_count += 1;
                     continue;
                 }
-                if seen.insert((url.clone(), *status, false)) {
-                    entries.push(WebEntry {
-                        url: url.clone(),
-                        status: *status,
-                        location: location.clone(),
-                        classification: classification.clone(),
-                        security_info: security_info.clone(),
-                        is_dir: false,
-                    });
+                if !display::is_accessible_http(*status, classification) {
+                    filtered_404_urls.insert(url.clone());
+                    continue;
+                }
+                let entry = by_url.entry(url.clone()).or_insert_with(|| WebEntry {
+                    url: url.clone(),
+                    status: *status,
+                    location: location.clone(),
+                    classification: classification.clone(),
+                    security_info: security_info.clone(),
+                    is_dir: false,
+                });
+                entry.status = *status;
+                if location.is_some() {
+                    entry.location = location.clone();
+                }
+                if !classification.is_empty() {
+                    entry.classification = classification.clone();
+                }
+                if security_info.is_some() {
+                    entry.security_info = security_info.clone();
                 }
             }
-            Observation::DirectoryCandidate { url, status, .. }
-                if seen.insert((url.clone(), *status, true)) =>
-            {
-                entries.push(WebEntry {
+            Observation::DirectoryCandidate { url, status, .. } => {
+                if display::is_soft404_probe_url(url) {
+                    soft404_probe_count += 1;
+                    continue;
+                }
+                if *status == 404 || soft404_matched_urls.contains(url.as_str()) {
+                    filtered_404_urls.insert(url.clone());
+                    continue;
+                }
+                let non_root = display::is_non_root_url(url);
+                let entry = by_url.entry(url.clone()).or_insert_with(|| WebEntry {
                     url: url.clone(),
                     status: *status,
                     location: None,
@@ -3190,10 +3284,14 @@ fn accessible_web_entries(rep: &Report) -> (Vec<WebEntry>, usize) {
                     security_info: None,
                     is_dir: true,
                 });
+                if non_root {
+                    entry.is_dir = true;
+                }
             }
             _ => {}
         }
     }
+    let mut entries: Vec<WebEntry> = by_url.into_values().collect();
     entries.sort_by_key(|e| {
         let rank = match e.status {
             200..=299 => 0,
@@ -3204,7 +3302,7 @@ fn accessible_web_entries(rep: &Report) -> (Vec<WebEntry>, usize) {
         };
         (rank, e.url.clone())
     });
-    (entries, soft404_count)
+    (entries, filtered_404_urls.len(), soft404_probe_count)
 }
 
 fn render_port_service_line(ps: &PortServiceSummary, tr: bool, verbose: bool) -> Line<'static> {
@@ -3663,6 +3761,40 @@ pub fn run(data_dir: PathBuf, lang: Lang) -> Result<(), (u8, String)> {
                     }
                     Err(err) => app.cve_view.logs.push(format!("[err ] {err}")),
                 },
+                AppAction::DeleteScan(id) => {
+                    let result = Store::open(&app.data_dir)
+                        .and_then(|mut store| store.delete(&id))
+                        .map_err(|e| e.to_string());
+                    match result {
+                        Ok(true) => {
+                            if app.history.diff_baseline.as_deref() == Some(id.as_str()) {
+                                app.history.diff_baseline = None;
+                            }
+                            refresh_history(&mut app);
+                            app.history.status_msg = Some(format!(
+                                "{}: {id}",
+                                if app.lang.is_tr() {
+                                    "silindi"
+                                } else {
+                                    "deleted"
+                                }
+                            ));
+                        }
+                        Ok(false) => {
+                            app.history.status_msg = Some(format!(
+                                "{}: {id}",
+                                if app.lang.is_tr() {
+                                    "bulunamadı"
+                                } else {
+                                    "not found"
+                                }
+                            ));
+                        }
+                        Err(err) => {
+                            app.history.status_msg = Some(err);
+                        }
+                    }
+                }
             }
         }
         app.tick = app.tick.wrapping_add(1);

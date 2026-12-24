@@ -68,7 +68,7 @@ mergen --lang en    # İngilizce TUI
 |---|---|
 | `1: Yeni Tarama` | Canlı kapsam doğrulamalı form, pasif betik seçeneği, `[p]` şablon yükle, `[w]` kaydet, `[s]` onay & başlat |
 | `2: Canlı Akış` | Görev durumları, süreler, günlükler, `[c]` iptal |
-| `3: Geçmiş` | `Özet`, `Port & Servis`, `HTTP & Dizin`, `CVE Adayları`, `Görev & Kanıt`; `[e]` JSON, `[h]` HTML, `[m]` Markdown, `[n]` forma yükle, `[b]`/`[d]` fark analizi |
+| `3: Geçmiş` | `Özet`, `Port & Servis`, `HTTP & Dizin` (404/soft-404 filtreli), `CVE Adayları`, `Görev & Kanıt`; `[e]` JSON, `[h]` HTML, `[m]` Markdown, `[n]` forma yükle, `[b]`/`[d]` fark analizi, `[x]` sil |
 | `4: Sistem` | `doctor` araç envanteri, Bubblewrap/CA/veri dizini durumu ve CVE DB özeti (`[r]` yenile) |
 | `5: CVE` | Gömülü + SQLite üzerinde canlı arama (`/` veya `Enter`), detay kartı, `[u]` güncelle, `[x]` sil |
 
@@ -112,10 +112,12 @@ mergen cve lookup CVE-2021-41773
 mergen cve import nvdcve-2.0-2026.json.gz # .json, .json.gz, .csv, .csv.gz, KEV veya Debian JSON
 mergen cve purge                          # yerel SQLite DB ve ek CVE dosyalarını sil
 
-# Geçmiş, fark analizi ve rapor dışa aktarımı (mevcut dosyanın üzerine yazılmaz)
+# Geçmiş, fark analizi, silme ve rapor dışa aktarımı (mevcut dosyanın üzerine yazılmaz)
 mergen scans list
 mergen scans show <scan-id>
 mergen scans diff <eski-id> <yeni-id>
+mergen scans delete <scan-id>          # onay ister (--yes ile etkileşimsiz)
+mergen scans delete --all              # tüm geçmişi ve kanıt klasörlerini siler
 mergen report <scan-id> --format html --output rapor.html
 mergen report <scan-id> --format md --output rapor.md
 mergen report <scan-id> --format json --output rapor.json

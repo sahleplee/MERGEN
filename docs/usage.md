@@ -26,7 +26,7 @@ Parametre vermeden doğrudan `mergen` (veya `mergen tui`) çalıştırıldığı
 Sekmeler:
 - `1: Yeni Tarama`: canlı kapsam doğrulamalı form, pasif Nmap betiği seçeneği, `[p]` kayıtlı şablon yükleme, `[w]` şablon kaydetme ve `[s]` onay/başlat.
 - `2: Canlı Akış`: görev durumu, süre ve iptal `[c]`.
-- `3: Geçmiş`: `Özet`, `Port & Servis` (pasif betikler dahil), `HTTP & Dizin` (güvenlik başlıkları, teknoloji, çerez uyarıları), `CVE Adayları` (EPSS %, backport notu), `Görev & Kanıt` alt sekmeleri; `[e]` JSON, `[h]` HTML, `[m]` Markdown dışa aktarma, `[n]` seçili taramayı forma yükleme, `[b]`/`[d]` iki tarama fark analizi.
+- `3: Geçmiş`: `Özet`, `Port & Servis` (pasif betikler dahil), `HTTP & Dizin` (404/soft-404 filtreli; güvenlik başlıkları, teknoloji, çerez uyarıları), `CVE Adayları` (EPSS %, backport notu), `Görev & Kanıt` alt sekmeleri; `[e]` JSON, `[h]` HTML, `[m]` Markdown dışa aktarma, `[n]` seçili taramayı forma yükleme, `[b]`/`[d]` iki tarama fark analizi, `[x]`/`Delete` seçili taramayı ve kanıt klasörünü silme.
 - `4: Sistem`: `doctor` envanteri ve CVE DB özeti.
 - `5: CVE`: gömülü + yerel SQLite veritabanında canlı arama (`/` veya `Enter`), detay kartı, `[u]` NVD/KEV/EPSS/Debian güncelleme ve `[x]` yerel DB temizleme.
 
@@ -122,6 +122,8 @@ Varsayılan terminal çıktıları (`doctor`, `setup`, `scan --dry-run`, tarama 
 ./bin/mergen scans list
 ./bin/mergen scans show <scan-id>
 ./bin/mergen scans diff <eski-id> <yeni-id>
+./bin/mergen scans delete <scan-id>      # onaylı silme (--yes ile etkileşimsiz)
+./bin/mergen scans delete --all          # tüm kayıtlı taramaları ve kanıt klasörlerini siler
 ./bin/mergen report <scan-id> --format html --output rapor.html
 ./bin/mergen report <scan-id> --format md --output rapor.md
 ./bin/mergen report <scan-id> --format text

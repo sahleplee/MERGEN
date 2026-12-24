@@ -13,7 +13,7 @@ use mergen::{
     },
     scan::ScanEvent,
     scope::Scope,
-    tui::{App, Modal, Tab},
+    tui::{App, AppAction, Modal, Tab},
 };
 use ratatui::{Terminal, backend::TestBackend};
 use std::{
@@ -433,10 +433,58 @@ fn tui_deduplicates_ports_hides_soft404_probes_and_has_zero_ansi_leaks() {
                 evidence_id: "ev-h2".into(),
             },
             Observation::DirectoryCandidate {
+                url: "http://10.114.132.194:31337/".into(),
+                address: "10.114.132.194".parse().unwrap(),
+                status: 200,
+                evidence_id: "ev-d0".into(),
+            },
+            Observation::DirectoryCandidate {
                 url: "http://10.114.132.194:31337/admin/".into(),
                 address: "10.114.132.194".parse().unwrap(),
                 status: 200,
                 evidence_id: "ev-d1".into(),
+            },
+            Observation::HttpResponse {
+                url: "http://10.114.132.194:31337/admin/".into(),
+                address: "10.114.132.194".parse().unwrap(),
+                status: 200,
+                location: None,
+                body_sha256: Some("ghi".into()),
+                body_complete: true,
+                classification: "distinct".into(),
+                reference_evidence_ids: vec![],
+                security_info: None,
+                evidence_id: "ev-h3".into(),
+            },
+            Observation::DirectoryCandidate {
+                url: "http://10.114.132.194:31337/missing-dir".into(),
+                address: "10.114.132.194".parse().unwrap(),
+                status: 404,
+                evidence_id: "ev-d2".into(),
+            },
+            Observation::HttpResponse {
+                url: "http://10.114.132.194:31337/missing-dir".into(),
+                address: "10.114.132.194".parse().unwrap(),
+                status: 404,
+                location: None,
+                body_sha256: Some("jkl".into()),
+                body_complete: true,
+                classification: "matched".into(),
+                reference_evidence_ids: vec![],
+                security_info: None,
+                evidence_id: "ev-h4".into(),
+            },
+            Observation::HttpResponse {
+                url: "http://10.114.132.194:31337/soft-fake".into(),
+                address: "10.114.132.194".parse().unwrap(),
+                status: 200,
+                location: None,
+                body_sha256: Some("mno".into()),
+                body_complete: true,
+                classification: "matched".into(),
+                reference_evidence_ids: vec![],
+                security_info: None,
+                evidence_id: "ev-h5".into(),
             },
         ],
         evidence: vec![],
@@ -474,11 +522,18 @@ fn tui_deduplicates_ports_hides_soft404_probes_and_has_zero_ansi_leaks() {
                 !screen.contains("__mergen_missing_"),
                 "internal soft-404 probe leaked into summary:\n{screen}"
             );
-            assert!(screen.contains("Soft-404 kalibrasyonu: 1"), "{screen}");
-            assert!(screen.contains("http://10.114.132.194:31337/"), "{screen}");
             assert!(
-                screen.contains("http://10.114.132.194:31337/admin/"),
+                !screen.contains("missing-dir") && !screen.contains("soft-fake"),
+                "404/soft-404 URL leaked into summary:\n{screen}"
+            );
+            assert!(
+                screen.contains("Filtrelenen 404 / soft-404: 2 yol (+ 1 kalibrasyon"),
                 "{screen}"
+            );
+            assert_eq!(
+                screen.matches("http://10.114.132.194:31337/admin/").count(),
+                1,
+                "/admin/ duplicated in summary:\n{screen}"
             );
         }
         if sub == 2 {
@@ -487,12 +542,43 @@ fn tui_deduplicates_ports_hides_soft404_probes_and_has_zero_ansi_leaks() {
                 "internal soft-404 probe leaked into HTTP tab:\n{screen}"
             );
             assert!(
-                screen.contains("http://10.114.132.194:31337/admin/"),
-                "{screen}"
+                !screen.contains("[404]") && !screen.contains("missing-dir"),
+                "404 path leaked into HTTP tab:\n{screen}"
+            );
+            assert!(
+                !screen.contains("soft-fake") && !screen.contains("soft-404 eşleşti"),
+                "soft-404 matched path leaked into HTTP tab:\n{screen}"
+            );
+            assert_eq!(
+                screen.matches("http://10.114.132.194:31337/admin/").count(),
+                1,
+                "/admin/ duplicated in HTTP tab:\n{screen}"
             );
             assert!(screen.contains("DİZİN"), "{screen}");
+            assert!(
+                screen.contains("Filtrelenen 404 / soft-404: 2 yol (+ 1 kalibrasyon"),
+                "{screen}"
+            );
         }
     }
+
+    // Pressing 'x' on History opens ConfirmDeleteScan modal; Enter emits DeleteScan(id).
+    app.tab = Tab::History;
+    assert!(app.handle_key(key(KeyCode::Char('x'))).is_none());
+    assert_eq!(app.modal, Modal::ConfirmDeleteScan("scan-ux01".into()));
+    terminal.draw(|f| app.draw(f)).unwrap();
+    let del_modal = buffer_text(&terminal);
+    assert!(del_modal.contains("Taramayı Sil"), "{del_modal}");
+    assert!(del_modal.contains("scan-ux01"), "{del_modal}");
+    let action = app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(action, Some(AppAction::DeleteScan(ref id)) if id == "scan-ux01"));
+    assert_eq!(app.modal, Modal::None);
+
+    // Pressing 'x' again and Esc cancels cleanly.
+    assert!(app.handle_key(key(KeyCode::Char('x'))).is_none());
+    assert_eq!(app.modal, Modal::ConfirmDeleteScan("scan-ux01".into()));
+    assert!(app.handle_key(key(KeyCode::Esc)).is_none());
+    assert_eq!(app.modal, Modal::None);
 
     // ConfirmScan modal must also emit zero raw ANSI sequences.
     app.tab = Tab::NewScan;
