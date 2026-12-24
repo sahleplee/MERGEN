@@ -1,126 +1,166 @@
 # MERGEN
 
-MERGEN, yetkili güvenlik değerlendirmeleri için Rust CLI'sidir. Hedef platform Kali Linux x86_64'tür. RustScan → Nmap → HTTP doğrulama ve standard profilde Feroxbuster dizin keşfi sunar. Yerel WSL geliştirme kabulü tam Kali VM pilotundan ayrıdır.
+**Yetkili güvenlik değerlendirmeleri için kanıtlı keşif, çevrimdışı CVE önceliklendirme ve raporlama aracı.**
 
-## Derleme ve kontroller
+MERGEN, Kali Linux x86_64 hedeflenerek **Rust** ile geliştirilmiş bir terminal uygulamasıdır (CLI + tam ekran **Ratatui TUI**). RustScan → Nmap → HTTP doğrulama → izole Feroxbuster dizin keşfi zincirini katı kapsam kuralları ve SHA-256 ham kanıt bütünlüğüyle yürütür; ardından elde edilen `probed` servis sürümleri üzerinden **internete çıkmadan** CVE adaylarını (KEV, EPSS ve Debian backport elemesiyle) önceliklendirir.
 
-Depoyu klonladıktan sonra kök dizinde sabit Rust 1.100.0 toolchain'i ve `Cargo.lock` ile:
+> [!IMPORTANT]
+> **Yalnızca Yetkili Kullanım (Authorized Use Only):** MERGEN sadece açık yazılı izinle yürütülen laboratuvar ve yetkili sızma testi çalışmaları içindir. İstismar (exploitation), parola kırma veya payload gönderme özelliği içermez.
+
+---
+
+## MERGEN Nedir, Ne Yapmaz?
+
+| Yapar | Bilinçli Olarak Yapmaz |
+|---|---|
+| Kapsamlı (`allow`/`exclude`) TCP port keşfi (RustScan) ve hafif servis tespiti (Nmap) | Exploit / PoC çalıştırma |
+| `probed` (aktif prob) ile `table` (tablo tahmini) servis ayrımı | Parola kırma / brute-force |
+| DNS IPv4 pin'i, redirect izlemeyen native HTTP doğrulama ve soft-404 filtreli izole Feroxbuster | Yönlendirme (3xx) veya link takip etme |
+| Ek istek atmadan HTTP güvenlik başlıkları, teknoloji başlıkları ve `Set-Cookie` bayrak denetimi | Ham çerez değerlerini saklama |
+| İsteğe bağlı pasif Nmap betikleri (`http-title`, `ssl-cert`, `ssh2-enum-algos`) | Agresif/istismar NSE betikleri |
+| Çevrimdışı CVE aday eşleştirmesi + isteğe bağlı NVD 2.0, CISA KEV, EPSS ve Debian backport SQLite DB | Tarama sırasında dış ağa sorgu atma |
+| Schema 1 JSON, tek dosyalık çevrimdışı **HTML**, **Markdown**, metin rapor ve `scans diff` fark analizi | IPv6 keşfi |
+
+---
+
+## Öne Çıkan Özellikler
+
+- **5 Sekmeli Etkileşimli TUI:** Parametre vermeden `mergen` yazıldığında doğrudan **`1: Yeni Tarama`** sekmesinde açılır; parametreli çağrılar klasik CLI olarak çalışır.
+- **Türkçe-öncelikli & Çok Dilli Çıktı:** Varsayılan arayüz Türkçedir (`TCP`, `HTTP`, `TLS`, `DNS`, `CPE`, `EPSS` gibi teknik terimler korunur). `--lang en` veya `MERGEN_LANG=en` ile İngilizce, global `--json` ile makinece okunabilir JSON alınır. TTY üzerinde otomatik renklendirilir (`NO_COLOR=1` ile kapatılabilir).
+- **Şişmeyen İsteğe Bağlı CVE Motoru:** Repo ve binary küçük tutulur (gömülü başlangıç kataloğu **37** kayıt). Kullanıcı istediğinde `mergen cve update` ile resmi **NVD JSON 2.0**, **CISA KEV**, **EPSS** ve **Debian Security Tracker** verilerini yerel `<veri_dizini>/cve.sqlite3` içine akış halinde kurar; `mergen cve purge` ile tek komutla temizler.
+- **Tekrarlanabilirlik & Retest:** Kayıtlı tarama şablonları (`mergen presets`), yarıda kalan çok hedefli taramaları sürdürme (`--resume`), SHA-256 ham kanıt doğrulaması ve iki tarama arası fark raporu (`mergen scans diff`).
+
+---
+
+## Kurulum (Kali Linux x86_64)
+
+### 1. Kaynaktan derleme
+
+Toolchain sürümü [rust-toolchain.toml](rust-toolchain.toml) içinde sabittir (`Rust 1.100.0`).
 
 ```sh
-cargo +1.100.0 check --locked
-cargo +1.100.0 test --locked
+git clone https://github.com/sahleplee/MERGEN.git
+cd MERGEN
+cargo +1.100.0 build --release --locked
+sudo install -m 0755 target/release/mergen /usr/local/bin/mergen
+```
+
+### 2. Önkoşul kontrolü ve araç kurulumu
+
+```sh
+mergen doctor            # salt okunur ortam, sürüm, hash ve Bubblewrap smoke testi
+mergen setup --dry-run   # eksik Kali APT paketlerini ve planı göster
+mergen setup             # onaylı kurulum (--yes ile etkileşimsiz)
+```
+
+---
+
+## Hızlı Başlangıç
+
+### Tam ekran TUI
+
+```sh
+mergen              # doğrudan 1: Yeni Tarama sekmesinde açılır (TTY gerekir)
+mergen --lang en    # İngilizce TUI
+```
+
+| Sekme | İçerik ve Temel Kısayollar |
+|---|---|
+| `1: Yeni Tarama` | Canlı kapsam doğrulamalı form, pasif betik seçeneği, `[p]` şablon yükle, `[w]` kaydet, `[s]` onay & başlat |
+| `2: Canlı Akış` | Görev durumları, süreler, günlükler, `[c]` iptal |
+| `3: Geçmiş` | `Özet`, `Port & Servis`, `HTTP & Dizin`, `CVE Adayları`, `Görev & Kanıt`; `[e]` JSON, `[h]` HTML, `[m]` Markdown, `[n]` forma yükle, `[b]`/`[d]` fark analizi |
+| `4: Sistem` | `doctor` araç envanteri, Bubblewrap/CA/veri dizini durumu ve CVE DB özeti (`[r]` yenile) |
+| `5: CVE` | Gömülü + SQLite üzerinde canlı arama (`/` veya `Enter`), detay kartı, `[u]` güncelle, `[x]` sil |
+
+Genel kısayollar: `1–5` / `Tab` sekme geçişi, `l` TR/EN dil değiştir, `?` yardım penceresi, `q` / `Ctrl+C` çıkış.
+
+### CLI örnekleri
+
+```sh
+# Önizleme (araç, DNS veya ağ bağlantısı başlatmaz)
+mergen scan 127.0.0.1 --profile quick --dry-run
+
+# Tek hedef veya belirli port kümesi taraması
+mergen scan 127.0.0.1 --ports 22,8080 --profile quick --yes
+
+# Kapsam dosyası + isteğe bağlı pasif Nmap betikleri
+mergen scan --scope scope.toml --profile standard --passive-scripts --yes
+
+# Doğrudan URL taraması (yalnız web yetkisi; port taraması başlatmaz)
+mergen scan http://127.0.0.1:8080/app/ --profile standard --wordlist words.txt --http-rate 5 --yes
+
+# Kendinden imzalı laboratuvar TLS sertifikası
+mergen scan https://127.0.0.1:8443/ --profile quick --insecure-tls --yes
+
+# Yarıda kalan veya kısmi biten çok hedefli taramayı sürdürme
+mergen scan --resume <scan-id> --yes
+
+# Kayıtlı şablonlar (presets)
+mergen presets save lab-web 127.0.0.1 --profile quick --ports 8080 --passive-scripts
+mergen presets list
+mergen scan --preset lab-web --yes
+
+# Çevrimdışı CVE veritabanı ve isteğe bağlı beslemeler
+mergen cve status
+mergen cve update --dry-run
+mergen cve update                         # son 5 yıl NVD 2.0 + modified/recent + KEV + EPSS + Debian
+mergen cve update --full                  # 2002'den bugüne tüm NVD yıllık akışları
+mergen cve update --source epss           # yalnız EPSS skorları
+mergen cve update --source debian         # yalnız Debian Security Tracker
+mergen cve lookup openssh 8.2p1
+mergen cve lookup CVE-2021-41773
+mergen cve import nvdcve-2.0-2026.json.gz # .json, .json.gz, .csv, .csv.gz, KEV veya Debian JSON
+mergen cve purge                          # yerel SQLite DB ve ek CVE dosyalarını sil
+
+# Geçmiş, fark analizi ve rapor dışa aktarımı (mevcut dosyanın üzerine yazılmaz)
+mergen scans list
+mergen scans show <scan-id>
+mergen scans diff <eski-id> <yeni-id>
+mergen report <scan-id> --format html --output rapor.html
+mergen report <scan-id> --format md --output rapor.md
+mergen report <scan-id> --format json --output rapor.json
+```
+
+---
+
+## Mimari ve Güvenlik Sınırları
+
+- **Veri dizini:** Varsayılan `XDG_DATA_HOME/mergen`, yoksa `$HOME/.local/share/mergen` (`0700` dizin, `0600` dosyalar). `--data-dir` ile değiştirilebilir.
+- **İzolasyon:** `bubblewrap`, Feroxbuster çalışırken kullanıcı yapılandırma dosyalarını ve DNS çözümlemesini gizler. Kapsam kontrolü uygulama düzeyindedir; çekirdek düzeyinde tam ağ çıkışı engelleme garantisi vermez.
+- **Kanıt bütünlüğü:** Her aracın ham çıktısı SHA-256 özetiyle SQLite geçmişine (`scans.sqlite3`) bağlanır.
+- **Rapor şeması:** `schema_version: 1` geriye dönük uyumludur. Örnek rapor: [docs/example-report.json](docs/example-report.json).
+
+---
+
+## Geliştirme ve Test
+
+```sh
 cargo +1.100.0 fmt --all -- --check
 cargo +1.100.0 clippy --locked --all-targets -- -D warnings
+cargo +1.100.0 test --locked
 ```
 
-Sürüm `rust-toolchain.toml` içinde sabittir.
-
-Bu WSL geliştirme oturumunda toolchain sistem geneline kurulmadı; geçici kopya yalnız mevcutsa kullanılabilir:
-
-```sh
-export CARGO_HOME=/tmp/mergen-dev/cargo
-export RUSTUP_HOME=/tmp/mergen-dev/rustup
-export PATH="$CARGO_HOME/bin:$PATH"
-```
-
-Bu dizinler yeniden başlatmadan sonra bulunmayabilir. Yoksa Rust'ı [resmi rustup kurulumundan](https://rustup.rs/) kurun; depo yine 1.100.0 sürümünü sabitler.
-
-## P2 ağ keşfi
-
-IPv4/CIDR kapsamındaki hedeflerde önce RustScan port keşfi, ardından yalnız bulunan TCP portlarında hafif Nmap servis tespiti yapılır. `quick` sürümlenmiş ilk 1.000 portu, `standard` 1–65535 portunu keşfeder. `--ports` verilirse bu keşif kümesini değiştirir; P1'deki doğrudan Nmap port listesi anlamını artık taşımaz. Etkileşimsiz kullanımda `--yes` gerekir. Araç çalıştırmayan önizleme:
-
-```sh
-cargo +1.100.0 run --locked -- scan 127.0.0.1 --profile quick --dry-run
-```
-
-Gerekli araçlar kurulu ve desteklenen sürümdeyse, yerel HTTP dinleyicisiyle sınırlı bir deneme için ilk terminalde:
-
-```sh
-python3 -m http.server 18080 --bind 127.0.0.1
-```
-
-İkinci terminalde:
-
-```sh
-cargo +1.100.0 run --locked -- scan 127.0.0.1 --ports 18080,18081 --profile quick --task-timeout 20 --yes
-```
-
-Hedefler sırayla işlenir; aynı anda bir ağ görevi çalışır. RustScan'in başarılı boş keşfi Nmap başlatmaz. Büyük port kümeleri Nmap gruplarına bölünürse hedef başına tek ortak servis tespiti bütçesini paylaşır; süre dolduğunda yeni grup başlatılmaz. Bir hedefin araç hatası diğer hedefleri engellemez; bulunan portlar, başarılı servis sonuçları ve ham kanıtlar korunur. Süre/çıktı sınırı veya karışık başarı `partial` durumudur. Port numarası servis kimliği sayılmaz; `table` tahmini ve `probed` tanımlama raporda ayrılır.
-
-Kali paketi `2.4.1-0kali1`, upstream sürüm `2.4.1` kaynaklarındaki Cargo sürümü nedeniyle `2.3.0` bildirir. Genel bir `2.3.0` izni verilmez: yalnız bu bildirimi ve doğrulanmış Kali executable SHA-256 değerini birlikte taşıyan build desteklenir. Hash, bu build'in uyumluluk kimliğidir; güvenlik imzası değildir. Tarihsel P2 teslimatında 83 otomasyon testi ve gerçek RustScan → Nmap loopback kabulü geçti: HTTP/SSH servisleri kanıtla tanımlandı; timeout denemesi keşif sonuçlarını koruyup kısmi sonuç verdi. Nmap 7.991 geliştirme sürümüdür; hedef Nmap 7.99 uyumluluğu bekliyor.
-
-Doğrulanmış HTTP(S) servisleri web akışına kaynak kanıtıyla bağlanır; yalnız port numarası veya tablo tahmini yeterli değildir. `doctor` ve `setup` P4 kapsamında eklendi ([P4 notları](docs/p4.md)); tam Kali VM pilotu P5'tir. Önceki ağ kabulü [P2 notlarında](docs/p2.md), tarihsel ölçümler [P1 notlarında](docs/p1.md) yer alır.
-
-## Web ve dizin keşfi
-
-URL/hostname yalnız web yetkisi verir; ayrıca IPv4/CIDR olmadan port taraması başlatmaz. Başlangıç yolu, exclusions ve IPv4 pin'i korunur; Host/TLS SNI değişmez. Redirect ve linkler takip edilmez. `quick` HTTP doğrular; `standard` uygun dizinleri başlangıç yoluna göre en çok iki alt seviyeye kadar keşfeder.
-
-Yerel sunucu çalışırken doğrulanmış CLI biçimi:
-
-```sh
-cargo +1.100.0 run --locked -- scan http://127.0.0.1:19080/ --profile quick --yes
-```
-
-Standard örneği:
-
-```sh
-printf 'known\nmissing\ndir/\n' > words.txt
-cargo +1.100.0 run --locked -- scan http://127.0.0.1:19080/app/ --profile standard --wordlist words.txt --http-rate 5 --task-timeout 60 --yes
-```
-
-Son WSL kabulünde 115 test ve ayrıca iki gerçek izolasyon testi geçti. Gerçek URL standard ve RustScan → Nmap → HTTP → Ferox taramaları exit 0 verdi; geçmiş/JSON/kanıt hash'leri eşleşti. Bu yerel geliştirme kabulüdür; tam Kali VM pilotu P5'tir.
-
-Varsayılan küçük SecLists listesi veya standard için `--wordlist words.txt` kullanılır. `--http-rate` 1–5'tir. Her Ferox görevinde normal başlangıç GET'ine ek iki kullanıcı onaylı kontrol isteği önizleme/raporda açıklanır; sonra kelimeler seçilen hızda taranır. Native istekler aynı origin süre/hız bütçesinde, Ferox evreleri arasında bir saniyelik bariyerle yürür. TLS doğrulaması açıktır; `--insecure-tls` tüm web evrelerine uygulanır. İzolasyon önkoşulu başarısızsa HTTP korunur, dizin aşaması gerekçeli kısmi kalır. Güncel kabul kaydı ve sınırlar [P3 notlarındadır](docs/p3.md).
-
-## Kurulum ve önkoşul kontrolü
-
-`mergen doctor` salt okunur şekilde araç sürümlerini, RustScan Kali build kimliğini, gerçek Bubblewrap mount/namespace izolasyonunu, gömülü wordlist/lisans SHA-256 özetlerini, CA bundle'ı ve veri dizini izinlerini doğrular.
-
-```sh
-mergen doctor
-mergen setup --dry-run
-mergen setup --yes
-```
-
-`mergen setup` yalnız manifestte tanımlı uyumlu Kali APT sürümlerini kurar; uyumlu paketler zaten kuruluysa değişiklik yapmadan `already_satisfied` döner. Ayrıntılar [P4 notlarındadır](docs/p4.md).
-
-## Pilot paketleme ve belgeler
-
-Release pilot arşivini (`dist/mergen-0.1.0-pilot-linux-x86_64.tar.gz` ve `.sha256`) üretmek için:
+Pilot sürüm arşivi (`dist/mergen-0.1.0-pilot-linux-x86_64.tar.gz`) üretmek için:
 
 ```sh
 sh scripts/package-pilot.sh
 ```
 
+---
+
+## Dokümantasyon
+
 - Kullanım kılavuzu: [docs/usage.md](docs/usage.md)
-- Üçüncü taraf lisans ve Nmap NPSL notları: [docs/licenses.md](docs/licenses.md)
-- Örnek Schema 1 rapor: [docs/example-report.json](docs/example-report.json)
-- 3 tekrarlı pilot kabul kaydı: [docs/p5.md](docs/p5.md)
+- CLI ve kapsam sözleşmeleri: [docs/contracts.md](docs/contracts.md)
+- Alt süreç yürütücü notları: [docs/runner.md](docs/runner.md)
+- Güvenlik politikası: [SECURITY.md](SECURITY.md)
+- Üçüncü taraf lisanslar ve Nmap NPSL notu: [docs/licenses.md](docs/licenses.md)
+- Geliştirme durumu ve pilot kabul kayıtları: [docs/status.md](docs/status.md), [docs/p5.md](docs/p5.md)
 
-## Etkileşimli TUI, CLI ve çevrimdışı CVE adayları
+---
 
-Parametre vermeden `mergen` (veya `mergen tui`) çalıştırmak tam ekran TUI'yi doğrudan **`1: Yeni Tarama`** sekmesinde açar (TTY gerektirir). Parametreli çağrılar CLI olarak çalışır.
+## Lisans ve Üçüncü Taraf Araçlar
 
-```sh
-mergen                                     # tam ekran TUI (1: Yeni Tarama)
-mergen cve status                          # gömülü + SQLite NVD/KEV/EPSS/Debian durumu
-mergen cve update                          # son 5 yıl NVD 2.0 + KEV + EPSS + Debian kur/güncelle
-mergen cve update --source epss|debian|kev # tek kaynak güncelleme
-mergen cve lookup openssh 8.2p1
-mergen cve purge                           # yerel SQLite DB ve ek dosyaları temizle
-mergen scans diff <eski-id> <yeni-id>      # iki tarama arası port/servis/dizin/CVE farkı
-mergen report <id> --format html --output rapor.html
-mergen presets save lab-web 127.0.0.1 --profile quick --passive-scripts
-mergen scan --preset lab-web --yes
-mergen scan --resume <scan-id> --yes       # yarıda kalan çok hedefli taramayı sürdür
-```
+MERGEN kaynak kodu **[MIT Lisansı](LICENSE)** altında sunulmaktadır.
 
-Sekmeler: `1: Yeni Tarama`, `2: Canlı Akış`, `3: Geçmiş` (HTML/MD/JSON aktarma, tekrar çalıştırma, fark analizi), `4: Sistem`, `5: CVE` (arama, detay, güncelleme/silme). `l` tuşuyla TR/EN değiştirilir, `?` yardım açar, `q` çıkar. Nmap'in yalnız aktif probla (`probed`) doğruladığı sürüm/CPE kayıtları çevrimdışı gömülü katalog (37 kayıt) ve isteğe bağlı yerel SQLite veritabanıyla (`cve.sqlite3`, NVD 2.0 + KEV + EPSS + Debian backport) eşleştirilip raporlanır; tarama sırasında internete çıkılmaz. Native HTTP yanıtlarından ek istek yapılmadan güvenlik başlıkları, teknoloji başlıkları ve çerez bayrak eksiklikleri (değer saklanmadan) çıkarılır; `--passive-scripts` ile isteğe bağlı salt-okunur Nmap betikleri (`http-title,ssl-cert,ssh2-enum-algos`) eklenir.
-
-## Geçmiş, raporlar ve dil desteği
-
-Terminal çıktıları varsayılan olarak okunabilir **Türkçe**dir. İngilizce için `--lang en` (veya `MERGEN_LANG=en`), makinece okunabilir JSON için global `--json` bayrağı kullanılır.
-
-`mergen scans list`, `mergen scans show <scan-id>`, `mergen scans diff <eski> <yeni>` ve `mergen report <scan-id> --format json|text|html|md` saklanan raporları gösterir (`report` varsayılanı Schema 1 `json`'dur). Dosyaya dışa aktarma için `--output rapor.html` kullanılır; mevcut dosyanın üzerine yazılmaz. `--data-dir` özel veri dizinini seçer. Varsayılan `XDG_DATA_HOME/mergen`, yoksa `$HOME/.local/share/mergen` olur. Raporlar `schema_version: 1` kullanır; kanıt yolları veri dizinine görelidir.
-
-CLI ve kapsam kuralları [sözleşmelerde](docs/contracts.md), aşamalar [durum sayfasında](docs/status.md) açıklanır.
+MERGEN; `rustscan` (GPL-3.0), `nmap` (**NPSL**), `feroxbuster` (MIT), `bubblewrap` (LGPL-2.0+), `curl` ve `getent` (LGPL-2.1+) araçlarını **pakete gömmez** — yalnızca kullanıcının sisteminde ayrı olarak kurulu ikili dosyaları çağırır. Kamuya açık veya ticari yeniden dağıtım öncesinde özellikle **Nmap NPSL** koşulları için [docs/licenses.md](docs/licenses.md) belgesindeki notları inceleyin.
