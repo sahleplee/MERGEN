@@ -115,27 +115,52 @@ enum Command {
     },
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CveSourceArg {
+    All,
+    Nvd,
+    Kev,
+}
+
 #[derive(Subcommand)]
 enum CveCommand {
-    /// Gömülü/yerel CVE ve CISA KEV veritabanı durumunu gösterir.
+    /// Gömülü/yerel CVE ve isteğe bağlı NVD SQLite veritabanı durumunu gösterir.
     Status,
-    /// Çevrimdışı CVE kataloğunda ürün adı veya CPE sorgular.
+    /// Çevrimdışı CVE veritabanında ürün adı, CPE veya CVE ID sorgular.
     Lookup {
-        /// Ürün adı (ör: openssh, apache) veya CPE 2.2/2.3 dizesi.
+        /// Ürün adı (ör: openssh, apache), CPE 2.2/2.3 veya CVE ID (ör: CVE-2021-41773).
         query: String,
         /// İsteğe bağlı sürüm (ör: 8.2p1, 2.4.49).
         version: Option<String>,
+        /// Gösterilecek en fazla kayıt sayısı (0 = sınırsız; sürüm verilmediğinde varsayılan 50).
+        #[arg(long)]
+        limit: Option<usize>,
     },
-    /// Yerel MERGEN CVE kataloğu veya CISA KEV JSON dosyasını içe aktarır.
+    /// Yerel MERGEN kataloğu, CISA KEV veya NVD JSON 2.0 (.json / .json.gz) dosyasını içe aktarır.
     Import {
-        /// İçe aktarılacak JSON dosyası yolu.
+        /// İçe aktarılacak JSON veya .json.gz dosyası yolu.
         file: PathBuf,
     },
-    /// Resmi CISA KEV listesini açık onayla indirip yerel veri dizinine kaydeder.
+    /// NVD JSON 2.0 ve/veya CISA KEV verilerini açık onayla indirip yerel SQLite DB'ye kurar/günceller.
     Update {
-        /// İndirme yapmadan kaynak URL ve hedef yolu gösterir.
+        /// Güncellenecek kaynak: all, nvd veya kev.
+        #[arg(long, value_enum, default_value = "all")]
+        source: CveSourceArg,
+        /// NVD başlangıç yılı (varsayılan: son 5 yıl, en düşük: 2002).
+        #[arg(long, conflicts_with = "full")]
+        since: Option<u16>,
+        /// 2002'den bugüne tüm NVD yıllık akışlarını indirir.
+        #[arg(long)]
+        full: bool,
+        /// İndirme yapmadan planlanan akışları ve hedef yolları gösterir.
         #[arg(long)]
         dry_run: bool,
+        /// Etkileşimsiz onay verir.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// İsteğe bağlı indirilen NVD SQLite ve yerel CVE dosyalarını diskten siler.
+    Purge {
         /// Etkileşimsiz onay verir.
         #[arg(long)]
         yes: bool,
@@ -229,8 +254,23 @@ fn run(
                         Ok(())
                     }
                 }
-                CveCommand::Lookup { query, version } => {
-                    let findings = cve::lookup(&query, version.as_deref(), Some(&data_directory));
+                CveCommand::Lookup {
+                    query,
+                    version,
+                    limit,
+                } => {
+                    let effective_limit = match limit {
+                        Some(0) => None,
+                        Some(n) => Some(n),
+                        None if version.is_none() => Some(50),
+                        None => None,
+                    };
+                    let findings = cve::lookup_limited(
+                        &query,
+                        version.as_deref(),
+                        Some(&data_directory),
+                        effective_limit,
+                    );
                     if json {
                         let mut stdout = io::stdout().lock();
                         serde_json::to_writer_pretty(&mut stdout, &findings).map_err(runtime)?;
@@ -251,35 +291,95 @@ fn run(
                         Ok(())
                     }
                 }
-                CveCommand::Update { dry_run, yes } => {
+                CveCommand::Update {
+                    source,
+                    since,
+                    full,
+                    dry_run,
+                    yes,
+                } => {
+                    let opts = cve::UpdateOptions {
+                        source: match source {
+                            CveSourceArg::All => cve::UpdateSource::All,
+                            CveSourceArg::Nvd => cve::UpdateSource::Nvd,
+                            CveSourceArg::Kev => cve::UpdateSource::Kev,
+                        },
+                        since_year: since,
+                        full,
+                    };
+                    let plan = cve::plan_update(&data_directory, &opts).map_err(|e| (2, e))?;
                     if dry_run {
                         if json {
-                            println!(
-                                "{}",
-                                json!({
-                                    "url": cve::CISA_KEV_URL,
-                                    "destination": data_directory.join("cve-kev.json"),
-                                })
-                            );
-                        } else if tr {
-                            println!("Kaynak : {}", cve::CISA_KEV_URL);
-                            println!("Hedef  : {}", data_directory.join("cve-kev.json").display());
-                            println!("Not    : --dry-run nedeniyle indirme yapılmadı.");
+                            let mut stdout = io::stdout().lock();
+                            serde_json::to_writer_pretty(&mut stdout, &plan).map_err(runtime)?;
+                            writeln!(stdout).map_err(runtime)
                         } else {
-                            println!("Source : {}", cve::CISA_KEV_URL);
-                            println!("Target : {}", data_directory.join("cve-kev.json").display());
-                            println!("Note   : No download performed due to --dry-run.");
+                            print!("{}", display::render_cve_update_plan(&plan, lang));
+                            Ok(())
                         }
-                        return Ok(());
+                    } else {
+                        if !yes {
+                            if !io::stdin().is_terminal() {
+                                return Err((
+                                    2,
+                                    if tr {
+                                        "etkileşimsiz CVE güncellemesi için --yes gerekir".into()
+                                    } else {
+                                        "non-interactive CVE update requires --yes".into()
+                                    },
+                                ));
+                            }
+                            print!("{}", display::render_cve_update_plan(&plan, lang));
+                            print!(
+                                "{}",
+                                if tr {
+                                    "Bu CVE akışları indirilip yerel veritabanına kurulsun mu? [e/H] "
+                                } else {
+                                    "Download and install these CVE feeds locally? [y/N] "
+                                }
+                            );
+                            io::stdout().flush().map_err(runtime)?;
+                            let mut answer = String::new();
+                            io::stdin().read_line(&mut answer).map_err(runtime)?;
+                            if !matches!(
+                                answer.trim(),
+                                "e" | "E" | "evet" | "EVET" | "y" | "Y" | "yes" | "YES"
+                            ) {
+                                return Err((
+                                    130,
+                                    if tr {
+                                        "CVE güncellemesi iptal edildi".into()
+                                    } else {
+                                        "CVE update declined".into()
+                                    },
+                                ));
+                            }
+                        }
+                        let summary = cve::run_update(&data_directory, &opts, |msg| {
+                            if !json {
+                                eprintln!("{msg}");
+                            }
+                        })
+                        .map_err(|e| (1, e))?;
+                        if json {
+                            let mut stdout = io::stdout().lock();
+                            serde_json::to_writer_pretty(&mut stdout, &summary).map_err(runtime)?;
+                            writeln!(stdout).map_err(runtime)
+                        } else {
+                            print!("{}", display::render_cve_update_summary(&summary, lang));
+                            Ok(())
+                        }
                     }
+                }
+                CveCommand::Purge { yes } => {
                     if !yes {
                         if !io::stdin().is_terminal() {
                             return Err((
                                 2,
                                 if tr {
-                                    "etkileşimsiz CVE güncellemesi için --yes gerekir".into()
+                                    "etkileşimsiz silme için --yes gerekir".into()
                                 } else {
-                                    "non-interactive CVE update requires --yes".into()
+                                    "non-interactive purge requires --yes".into()
                                 },
                             ));
                         }
@@ -287,11 +387,14 @@ fn run(
                             "{}",
                             if tr {
                                 format!(
-                                    "CISA KEV listesi {} adresinden indirilsin mi? [e/H] ",
-                                    cve::CISA_KEV_URL
+                                    "{} altındaki yerel NVD SQLite ve CVE ek dosyaları silinsin mi? [e/H] ",
+                                    data_directory.display()
                                 )
                             } else {
-                                format!("Download CISA KEV feed from {}? [y/N] ", cve::CISA_KEV_URL)
+                                format!(
+                                    "Delete local NVD SQLite and CVE overlay files under {}? [y/N] ",
+                                    data_directory.display()
+                                )
                             }
                         );
                         io::stdout().flush().map_err(runtime)?;
@@ -304,20 +407,20 @@ fn run(
                             return Err((
                                 130,
                                 if tr {
-                                    "CVE güncellemesi iptal edildi".into()
+                                    "CVE temizleme iptal edildi".into()
                                 } else {
-                                    "CVE update declined".into()
+                                    "CVE purge declined".into()
                                 },
                             ));
                         }
                     }
-                    let summary = cve::update_kev(&data_directory).map_err(|e| (1, e))?;
+                    let summary = cve::purge(&data_directory).map_err(|e| (1, e))?;
                     if json {
                         let mut stdout = io::stdout().lock();
                         serde_json::to_writer_pretty(&mut stdout, &summary).map_err(runtime)?;
                         writeln!(stdout).map_err(runtime)
                     } else {
-                        print!("{}", display::render_cve_import(&summary, lang));
+                        print!("{}", display::render_cve_purge(&summary, lang));
                         Ok(())
                     }
                 }

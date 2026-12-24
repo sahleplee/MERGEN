@@ -1,4 +1,5 @@
 use crate::{
+    cve::{self, CatalogStatus},
     display::{self, Lang},
     doctor::{self, DoctorReport},
     model::{Observation, Profile, Report, Scan, ScanStatus, ServiceMethod},
@@ -341,6 +342,7 @@ pub struct App {
     pub doctor: Option<DoctorReport>,
     pub doctor_loading: bool,
     pub doctor_error: Option<String>,
+    pub cve_status: CatalogStatus,
     pub form: ScanForm,
     pub live: LiveState,
     pub history: HistoryState,
@@ -348,6 +350,7 @@ pub struct App {
 
 impl App {
     pub fn new(data_dir: PathBuf, lang: Lang) -> Self {
+        let cve_status = cve::status(&data_dir);
         Self {
             data_dir,
             lang,
@@ -358,6 +361,7 @@ impl App {
             doctor: None,
             doctor_loading: false,
             doctor_error: None,
+            cve_status,
             form: ScanForm::default(),
             live: LiveState::default(),
             history: HistoryState::default(),
@@ -904,6 +908,40 @@ impl App {
                 },
                 self.history.scans.len()
             )),
+            Line::from(vec![
+                Span::raw("CVE DB      : "),
+                Span::styled(
+                    if self.cve_status.nvd_db_exists {
+                        let mb = (self.cve_status.nvd_db_size_bytes as f64) / (1024.0 * 1024.0);
+                        if tr {
+                            format!(
+                                "NVD SQLite: {} CVE ({mb:.1} MiB) + Gömülü: {}",
+                                self.cve_status.nvd_cve_count, self.cve_status.bundled_entries
+                            )
+                        } else {
+                            format!(
+                                "NVD SQLite: {} CVEs ({mb:.1} MiB) + Bundled: {}",
+                                self.cve_status.nvd_cve_count, self.cve_status.bundled_entries
+                            )
+                        }
+                    } else if tr {
+                        format!(
+                            "Gömülü: {} (tam DB: mergen cve update)",
+                            self.cve_status.bundled_entries
+                        )
+                    } else {
+                        format!(
+                            "Bundled: {} (full DB: mergen cve update)",
+                            self.cve_status.bundled_entries
+                        )
+                    },
+                    if self.cve_status.nvd_db_exists {
+                        Style::default().fg(Color::Green)
+                    } else {
+                        Style::default().fg(Color::Yellow)
+                    },
+                ),
+            ]),
         ];
         let info = Paragraph::new(lines)
             .block(Block::default().borders(Borders::ALL).title(if tr {
@@ -1762,6 +1800,7 @@ pub fn run(data_dir: PathBuf, lang: Lang) -> Result<(), (u8, String)> {
         {
             match action {
                 AppAction::RefreshDoctor => {
+                    app.cve_status = cve::status(&app.data_dir);
                     if !app.doctor_loading {
                         spawn_doctor(&mut app, doc_tx.clone());
                     }

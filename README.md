@@ -103,11 +103,14 @@ Parametre vermeden `mergen` (veya `mergen tui`) çalıştırmak tam ekran TUI'yi
 
 ```sh
 mergen                    # tam ekran TUI (1: Yeni Tarama)
-mergen cve status         # çevrimdışı CVE & CISA KEV durumu
+mergen cve status         # gömülü + isteğe bağlı NVD SQLite CVE & CISA KEV durumu
+mergen cve update         # isteğe bağlı NVD JSON 2.0 (son 5 yıl) + CISA KEV kur/güncelle
+mergen cve update --full  # 2002'den bugüne tüm NVD akışlarını kur/güncelle
 mergen cve lookup openssh 8.2p1
+mergen cve purge          # yerel NVD SQLite DB ve ek dosyaları temizle
 ```
 
-Sekmeler: `1: Yeni Tarama`, `2: Canlı Akış`, `3: Geçmiş` (`CVE Adayları` alt sekmesi dahil), `4: Sistem`. `l` tuşuyla TR/EN değiştirilir, `?` yardım açar, `q` çıkar. Nmap'in yalnız aktif probla (`probed`) doğruladığı sürüm/CPE kayıtları çevrimdışı katalogla eşleştirilip `needs_verification`/`potential` CVE **adayı** (backport uyarılı) olarak raporlanır; tarama sırasında internete çıkılmaz. Standart CLI çıktıları TTY üzerinde renklidir (`NO_COLOR=1` ile kapatılabilir).
+Sekmeler: `1: Yeni Tarama`, `2: Canlı Akış`, `3: Geçmiş` (`CVE Adayları` alt sekmesi dahil), `4: Sistem`. `l` tuşuyla TR/EN değiştirilir, `?` yardım açar, `q` çıkar. Nmap'in yalnız aktif probla (`probed`) doğruladığı sürüm/CPE kayıtları çevrimdışı gömülü katalog (37 kayıt) ve isteğe bağlı kurulan yerel SQLite NVD 2.0 veritabanıyla (`cve.sqlite3`) eşleştirilip `needs_verification`/`potential` CVE **adayı** (backport uyarılı) olarak raporlanır; tarama sırasında internete çıkılmaz. Standart CLI çıktıları TTY üzerinde renklidir (`NO_COLOR=1` ile kapatılabilir).
 
 ## Geçmiş, raporlar ve dil desteği
 

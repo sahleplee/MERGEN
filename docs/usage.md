@@ -27,17 +27,25 @@ Sekmeler: `1: Yeni Tarama` (canlı kapsam doğrulamalı form + onay penceresi), 
 
 Standart CLI çıktıları yalnızca etkileşimli terminalde (TTY) ve `NO_COLOR` tanımlı değilken ANSI renklendirmesi kullanır.
 
-## 1.6. Çevrimdışı CVE aday eşleştirme
+## 1.6. Çevrimdışı CVE aday eşleştirme ve isteğe bağlı NVD SQLite DB
 
-Nmap aktif probla (`probed`) sürüm veya CPE bulduğunda, tarama **internete çıkmadan** gömülü/yerel CVE kataloğuyla eşleştirme yapar. Port tablosu tahminleri (`table`) asla CVE üretmez; tüm eşleşmeler `needs_verification` veya `potential` (kesin değil) olarak işaretlenir ve dağıtım backport uyarısı taşır.
+Repo ve binary boyutunu küçük tutmak için gömülü [cve-catalog.json](../config/cve-catalog.json) yalnızca 37 seçilmiş başlangıç kaydı içerir. Nmap aktif probla (`probed`) sürüm veya CPE bulduğunda, tarama **internete çıkmadan** gömülü katalog ve (kuruluysa) yerel SQLite NVD veritabanı (`cve.sqlite3`) ile eşleştirme yapar. Port tablosu tahminleri (`table`) asla CVE üretmez; tüm eşleşmeler `needs_verification` veya `potential` (kesin değil) olarak işaretlenir ve dağıtım backport uyarısı taşır. Hedef başına rapor en fazla 50 adayla sınırlandırılır.
+
+İsteğe bağlı olarak resmi **NVD JSON 2.0** yıllık akışlarını ve **CISA KEV** listesini kendi bilgisayarınıza kurabilir, artımlı (SHA-256 doğrulamalı) güncelleyebilir veya istediğiniz an silebilirsiniz:
 
 ```sh
 ./bin/mergen cve status
-./bin/mergen cve lookup openssh 8.2p1
-./bin/mergen cve lookup cpe:/a:apache:http_server:2.4.49
-./bin/mergen cve import custom-catalog.json
 ./bin/mergen cve update --dry-run
-./bin/mergen cve update
+./bin/mergen cve update                    # son 5 yıl NVD 2.0 + modified/recent + CISA KEV
+./bin/mergen cve update --since 2020       # 2020'den bugüne + modified/recent + CISA KEV
+./bin/mergen cve update --full             # 2002'den bugüne tüm NVD yıllık akışları
+./bin/mergen cve update --source kev       # yalnız CISA KEV
+./bin/mergen cve lookup openssh 8.2p1
+./bin/mergen cve lookup openssh --limit 10
+./bin/mergen cve lookup cpe:/a:apache:http_server:2.4.49
+./bin/mergen cve lookup CVE-2023-38408
+./bin/mergen cve import nvdcve-2.0-2026.json.gz   # .json, .json.gz, CISA KEV veya MERGEN kataloğu
+./bin/mergen cve purge                     # yerel NVD SQLite DB ve ek dosyaları diskten siler
 ```
 
 ## 2. Önkoşul kontrolü ve kurulum

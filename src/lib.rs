@@ -2,6 +2,8 @@ pub mod adapters;
 #[cfg(unix)]
 pub mod cve;
 #[cfg(unix)]
+pub(crate) mod cve_db;
+#[cfg(unix)]
 pub mod display;
 #[cfg(unix)]
 pub mod doctor;

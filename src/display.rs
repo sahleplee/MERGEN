@@ -1,5 +1,6 @@
 use crate::{
-    cve::{CatalogStatus, ImportSummary},
+    cve::{CatalogStatus, ImportSummary, UpdatePlan, UpdateSummary},
+    cve_db::PurgeSummary,
     doctor::DoctorReport,
     model::{
         Finding, FindingStatus, Limits, Observation, Profile, Report, Scan, ScanStatus,
@@ -1569,6 +1570,7 @@ pub fn format_finding_line(f: &Finding, lang: Lang) -> String {
 pub fn render_cve_status(status: &CatalogStatus, lang: Lang) -> String {
     let mut out = String::new();
     let tr = lang.is_tr();
+    let db_mb = (status.nvd_db_size_bytes as f64) / (1024.0 * 1024.0);
     if tr {
         writeln!(out, "{}", style_title("MERGEN Çevrimdışı CVE Veritabanı")).ok();
         writeln!(out, "{}", style_dim("=================================")).ok();
@@ -1578,6 +1580,23 @@ pub fn render_cve_status(status: &CatalogStatus, lang: Lang) -> String {
             status.bundled_entries, status.bundled_updated_at
         )
         .ok();
+        if status.nvd_db_exists {
+            let last = status.nvd_last_updated.as_deref().unwrap_or("-");
+            writeln!(
+                out,
+                "NVD SQLite DB     : {} CVE, {} CPE aralığı, {:.1} MiB ({} akış, son: {})",
+                status.nvd_cve_count, status.nvd_range_count, db_mb, status.nvd_feeds_synced, last
+            )
+            .ok();
+            writeln!(out, "                    {}", status.nvd_db_path.display()).ok();
+        } else {
+            writeln!(
+                out,
+                "NVD SQLite DB     : kurulu değil ({})",
+                status.nvd_db_path.display()
+            )
+            .ok();
+        }
         writeln!(
             out,
             "Yerel ek katalog  : {} kayıt ({})",
@@ -1594,16 +1613,20 @@ pub fn render_cve_status(status: &CatalogStatus, lang: Lang) -> String {
         .ok();
         writeln!(
             out,
-            "Etkin toplam      : {} kayıt",
+            "Etkin toplam      : {} benzersiz CVE",
             status.effective_entries
         )
         .ok();
         writeln!(out).ok();
+        writeln!(out, "Not: Taramalar sırasında internete çıkılmaz.").ok();
         writeln!(
             out,
-            "Not: Taramalar sırasında internete çıkılmaz. Güncellemek için: mergen cve update"
+            "     Güncellemek/kurmak için: mergen cve update [--since YIL | --full | --source kev]"
         )
         .ok();
+        if status.nvd_db_exists || status.kev_entries > 0 || status.local_catalog_entries > 0 {
+            writeln!(out, "     Diskten kaldırmak için : mergen cve purge").ok();
+        }
     } else {
         writeln!(out, "{}", style_title("MERGEN Offline CVE Database")).ok();
         writeln!(out, "{}", style_dim("===========================")).ok();
@@ -1613,6 +1636,23 @@ pub fn render_cve_status(status: &CatalogStatus, lang: Lang) -> String {
             status.bundled_entries, status.bundled_updated_at
         )
         .ok();
+        if status.nvd_db_exists {
+            let last = status.nvd_last_updated.as_deref().unwrap_or("-");
+            writeln!(
+                out,
+                "NVD SQLite DB     : {} CVEs, {} CPE ranges, {:.1} MiB ({} feeds, last: {})",
+                status.nvd_cve_count, status.nvd_range_count, db_mb, status.nvd_feeds_synced, last
+            )
+            .ok();
+            writeln!(out, "                    {}", status.nvd_db_path.display()).ok();
+        } else {
+            writeln!(
+                out,
+                "NVD SQLite DB     : not installed ({})",
+                status.nvd_db_path.display()
+            )
+            .ok();
+        }
         writeln!(
             out,
             "Local overlay     : {} entries ({})",
@@ -1629,16 +1669,195 @@ pub fn render_cve_status(status: &CatalogStatus, lang: Lang) -> String {
         .ok();
         writeln!(
             out,
-            "Effective total   : {} entries",
+            "Effective total   : {} unique CVEs",
             status.effective_entries
         )
         .ok();
         writeln!(out).ok();
+        writeln!(out, "Note: Scans never query the network.").ok();
         writeln!(
             out,
-            "Note: Scans never query the network. To refresh KEV: mergen cve update"
+            "      Install/update: mergen cve update [--since YEAR | --full | --source kev]"
         )
         .ok();
+        if status.nvd_db_exists || status.kev_entries > 0 || status.local_catalog_entries > 0 {
+            writeln!(out, "      Remove DB     : mergen cve purge").ok();
+        }
+    }
+    out
+}
+
+pub fn render_cve_update_plan(plan: &UpdatePlan, lang: Lang) -> String {
+    let mut out = String::new();
+    let tr = lang.is_tr();
+    if tr {
+        writeln!(out, "{}", style_title("MERGEN CVE Güncelleme Planı")).ok();
+        writeln!(out, "{}", style_dim("============================")).ok();
+        if !plan.nvd_feeds.is_empty() {
+            let years = match (plan.start_year, plan.end_year) {
+                (Some(s), Some(e)) => format!("{s}..={e}"),
+                _ => "-".into(),
+            };
+            writeln!(out, "NVD kaynağı       : {}", plan.base_url).ok();
+            writeln!(out, "Yıl aralığı       : {years}").ok();
+            writeln!(
+                out,
+                "NVD akış sayısı   : {} ({})",
+                plan.nvd_feeds.len(),
+                plan.nvd_feeds.join(", ")
+            )
+            .ok();
+            writeln!(out, "SQLite hedef      : {}", plan.db_path.display()).ok();
+        }
+        if plan.include_kev {
+            writeln!(out, "CISA KEV kaynağı  : {}", plan.kev_url).ok();
+            writeln!(out, "KEV hedef         : {}", plan.kev_path.display()).ok();
+        }
+        writeln!(
+            out,
+            "Not               : Değişmeyen akışlar SHA-256 kontrolüyle atlanır; geçici .gz dosyaları otomatik silinir."
+        )
+        .ok();
+    } else {
+        writeln!(out, "{}", style_title("MERGEN CVE Update Plan")).ok();
+        writeln!(out, "{}", style_dim("=======================")).ok();
+        if !plan.nvd_feeds.is_empty() {
+            let years = match (plan.start_year, plan.end_year) {
+                (Some(s), Some(e)) => format!("{s}..={e}"),
+                _ => "-".into(),
+            };
+            writeln!(out, "NVD source        : {}", plan.base_url).ok();
+            writeln!(out, "Year window       : {years}").ok();
+            writeln!(
+                out,
+                "NVD feed count    : {} ({})",
+                plan.nvd_feeds.len(),
+                plan.nvd_feeds.join(", ")
+            )
+            .ok();
+            writeln!(out, "SQLite target     : {}", plan.db_path.display()).ok();
+        }
+        if plan.include_kev {
+            writeln!(out, "CISA KEV source   : {}", plan.kev_url).ok();
+            writeln!(out, "KEV target        : {}", plan.kev_path.display()).ok();
+        }
+        writeln!(
+            out,
+            "Note              : Unchanged feeds are skipped via SHA-256; temporary .gz files are removed automatically."
+        )
+        .ok();
+    }
+    out
+}
+
+pub fn render_cve_update_summary(summary: &UpdateSummary, lang: Lang) -> String {
+    let mut out = String::new();
+    let tr = lang.is_tr();
+    let db_mb = (summary.db_size_bytes as f64) / (1024.0 * 1024.0);
+    if tr {
+        writeln!(out, "{}", style_ok("CVE veritabanı güncellendi")).ok();
+        for f in &summary.feeds {
+            if f.status == "skipped" {
+                writeln!(out, "  - {:<24} güncel (atlandı)", f.feed_name).ok();
+            } else {
+                writeln!(
+                    out,
+                    "  - {:<24} {} CVE, {} aralık, {} reddedilen",
+                    f.feed_name, f.cves_indexed, f.ranges_indexed, f.cves_rejected
+                )
+                .ok();
+            }
+        }
+        if let Some(kev) = summary.kev_entries {
+            writeln!(
+                out,
+                "  - CISA KEV                 {kev} kayıt ({} DB eşleşmesi)",
+                summary.kev_matched_in_db
+            )
+            .ok();
+        }
+        writeln!(
+            out,
+            "  SQLite DB : {} CVE, {} CPE aralığı, {:.1} MiB ({})",
+            summary.db_cve_count,
+            summary.db_range_count,
+            db_mb,
+            summary.db_path.display()
+        )
+        .ok();
+    } else {
+        writeln!(out, "{}", style_ok("CVE database updated")).ok();
+        for f in &summary.feeds {
+            if f.status == "skipped" {
+                writeln!(out, "  - {:<24} up to date (skipped)", f.feed_name).ok();
+            } else {
+                writeln!(
+                    out,
+                    "  - {:<24} {} CVEs, {} ranges, {} rejected",
+                    f.feed_name, f.cves_indexed, f.ranges_indexed, f.cves_rejected
+                )
+                .ok();
+            }
+        }
+        if let Some(kev) = summary.kev_entries {
+            writeln!(
+                out,
+                "  - CISA KEV                 {kev} entries ({} DB matches)",
+                summary.kev_matched_in_db
+            )
+            .ok();
+        }
+        writeln!(
+            out,
+            "  SQLite DB : {} CVEs, {} CPE ranges, {:.1} MiB ({})",
+            summary.db_cve_count,
+            summary.db_range_count,
+            db_mb,
+            summary.db_path.display()
+        )
+        .ok();
+    }
+    out
+}
+
+pub fn render_cve_purge(summary: &PurgeSummary, lang: Lang) -> String {
+    let mut out = String::new();
+    let tr = lang.is_tr();
+    let mb = (summary.freed_bytes as f64) / (1024.0 * 1024.0);
+    if summary.removed_files.is_empty() {
+        writeln!(
+            out,
+            "{}",
+            if tr {
+                "Silinecek yerel NVD SQLite veya CVE ek dosyası bulunamadı."
+            } else {
+                "No local NVD SQLite or CVE overlay files found to remove."
+            }
+        )
+        .ok();
+        return out;
+    }
+    if tr {
+        writeln!(
+            out,
+            "{} ({} dosya, {:.2} MiB boşaltıldı)",
+            style_ok("Yerel CVE veritabanı temizlendi"),
+            summary.removed_files.len(),
+            mb
+        )
+        .ok();
+    } else {
+        writeln!(
+            out,
+            "{} ({} files, {:.2} MiB freed)",
+            style_ok("Local CVE database purged"),
+            summary.removed_files.len(),
+            mb
+        )
+        .ok();
+    }
+    for p in &summary.removed_files {
+        writeln!(out, "  - {}", p.display()).ok();
     }
     out
 }

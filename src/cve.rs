@@ -1,4 +1,7 @@
-use crate::model::{Finding, FindingStatus, Observation, ServiceMethod, Severity};
+use crate::{
+    cve_db::{self, PurgeSummary},
+    model::{Finding, FindingStatus, Observation, ServiceMethod, Severity},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,11 +13,13 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+use time::OffsetDateTime;
 
 pub const BUNDLED_CATALOG_JSON: &str = include_str!("../config/cve-catalog.json");
 pub const CISA_KEV_URL: &str =
     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_FINDINGS_PER_TARGET: usize = 50;
 const LOCAL_CATALOG_FILE: &str = "cve-catalog.json";
 const LOCAL_KEV_FILE: &str = "cve-kev.json";
 
@@ -52,6 +57,8 @@ pub struct VersionRange {
     #[serde(default)]
     pub min_incl: Option<String>,
     #[serde(default)]
+    pub min_excl: Option<String>,
+    #[serde(default)]
     pub max_excl: Option<String>,
     #[serde(default)]
     pub max_incl: Option<String>,
@@ -76,7 +83,62 @@ pub struct CatalogStatus {
     pub local_catalog_entries: usize,
     pub kev_path: PathBuf,
     pub kev_entries: usize,
+    pub nvd_db_path: PathBuf,
+    pub nvd_db_exists: bool,
+    pub nvd_db_size_bytes: u64,
+    pub nvd_cve_count: usize,
+    pub nvd_range_count: usize,
+    pub nvd_feeds_synced: usize,
+    pub nvd_last_updated: Option<String>,
     pub effective_entries: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateSource {
+    All,
+    Nvd,
+    Kev,
+}
+
+#[derive(Clone, Debug)]
+pub struct UpdateOptions {
+    pub source: UpdateSource,
+    pub since_year: Option<u16>,
+    pub full: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UpdatePlan {
+    pub source: UpdateSource,
+    pub start_year: Option<u16>,
+    pub end_year: Option<u16>,
+    pub nvd_feeds: Vec<String>,
+    pub include_kev: bool,
+    pub db_path: PathBuf,
+    pub kev_path: PathBuf,
+    pub base_url: String,
+    pub kev_url: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FeedUpdateResult {
+    pub feed_name: String,
+    pub status: String,
+    pub cves_indexed: usize,
+    pub cves_rejected: usize,
+    pub ranges_indexed: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UpdateSummary {
+    pub feeds: Vec<FeedUpdateResult>,
+    pub kev_entries: Option<usize>,
+    pub kev_matched_in_db: usize,
+    pub db_cve_count: usize,
+    pub db_range_count: usize,
+    pub db_size_bytes: u64,
+    pub db_path: PathBuf,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -122,14 +184,15 @@ pub fn load_catalog(data_dir: Option<&Path>) -> Catalog {
     catalog
 }
 
-/// Parses CPE 2.2 (`cpe:/a:vendor:product:version`) and CPE 2.3 (`cpe:2.3:a:vendor:product:version:...`).
+/// Parses CPE 2.2 (`cpe:/a:vendor:product:version`) and CPE 2.3 (`cpe:2.3:a:vendor:product:version:update:...`).
+/// For CPE 2.3, a concrete `update` field (e.g. `p1` with version `8.2`) is joined as `8.2p1`.
 pub fn parse_cpe(cpe: &str) -> Option<(String, String, Option<String>)> {
     let trimmed = cpe.trim();
-    let parts: Vec<&str> = if let Some(rest) = trimmed.strip_prefix("cpe:2.3:") {
-        rest.split(':').collect()
+    let (is_v23, parts): (bool, Vec<&str>) = if let Some(rest) = trimmed.strip_prefix("cpe:2.3:") {
+        (true, rest.split(':').collect())
     } else {
         let rest = trimmed.strip_prefix("cpe:/")?;
-        rest.split(':').collect()
+        (false, rest.split(':').collect())
     };
     if parts.len() < 3 {
         return None;
@@ -139,12 +202,52 @@ pub fn parse_cpe(cpe: &str) -> Option<(String, String, Option<String>)> {
     if vendor.is_empty() || product.is_empty() || vendor == "*" || product == "*" {
         return None;
     }
-    let version = parts
+    let base_ver = parts
         .get(3)
         .map(|v| v.trim())
-        .filter(|v| !v.is_empty() && *v != "*" && *v != "-")
-        .map(str::to_owned);
+        .filter(|v| !v.is_empty() && *v != "*" && *v != "-");
+    let version = if is_v23 {
+        let update = parts
+            .get(4)
+            .map(|u| u.trim())
+            .filter(|u| !u.is_empty() && *u != "*" && *u != "-");
+        match (base_ver, update) {
+            (Some(v), Some(u)) => Some(format!("{v}{u}")),
+            (Some(v), None) => Some(v.to_owned()),
+            (None, _) => None,
+        }
+    } else {
+        base_ver.map(str::to_owned)
+    };
     Some((vendor, product, version))
+}
+
+fn product_query_candidates(product: &str) -> Vec<String> {
+    let p = product.trim().to_ascii_lowercase();
+    let mut out = vec![p.clone()];
+    match p.as_str() {
+        "http_server" | "httpd" | "apache" => {
+            for alias in ["http_server", "httpd", "apache"] {
+                if alias != p {
+                    out.push(alias.to_owned());
+                }
+            }
+        }
+        "mysql" | "mariadb" => {
+            let other = if p == "mysql" { "mariadb" } else { "mysql" };
+            out.push(other.to_owned());
+        }
+        "dropbear_ssh" | "dropbear" => {
+            let other = if p == "dropbear_ssh" {
+                "dropbear"
+            } else {
+                "dropbear_ssh"
+            };
+            out.push(other.to_owned());
+        }
+        _ => {}
+    }
+    out
 }
 
 fn product_matches(entry_vendor: &str, entry_product: &str, vendor: &str, product: &str) -> bool {
@@ -294,6 +397,11 @@ fn range_matches(range: &VersionRange, version: &str) -> bool {
     {
         return false;
     }
+    if let Some(min_excl) = range.min_excl.as_deref()
+        && compare_versions(version, min_excl) != Ordering::Greater
+    {
+        return false;
+    }
     if let Some(max_excl) = range.max_excl.as_deref()
         && compare_versions(version, max_excl) != Ordering::Less
     {
@@ -304,7 +412,10 @@ fn range_matches(range: &VersionRange, version: &str) -> bool {
     {
         return false;
     }
-    range.min_incl.is_some() || range.max_excl.is_some() || range.max_incl.is_some()
+    range.min_incl.is_some()
+        || range.min_excl.is_some()
+        || range.max_excl.is_some()
+        || range.max_incl.is_some()
 }
 
 struct MatchContext<'a> {
@@ -349,7 +460,45 @@ fn match_entry(
     out
 }
 
-/// Matches ONLY `probed` Nmap service observations against the offline catalog.
+fn match_sqlite(
+    data_dir: Option<&Path>,
+    vendor: &str,
+    product: &str,
+    version: &str,
+    ctx: &MatchContext<'_>,
+) -> Vec<Finding> {
+    let Some(dir) = data_dir else {
+        return Vec::new();
+    };
+    let candidates = product_query_candidates(product);
+    let rows = cve_db::query_by_product(dir, &candidates);
+    let mut out = Vec::new();
+    for row in rows {
+        if !product_matches(&row.vendor, &row.product, vendor, product) {
+            continue;
+        }
+        if range_matches(&row.range, version) {
+            out.push(Finding {
+                id: row.id,
+                target: ctx.target.to_owned(),
+                service: ctx.service_label.to_owned(),
+                matched_cpe: ctx.matched_cpe.clone(),
+                severity: row.severity,
+                cvss: row.cvss,
+                kev: row.kev,
+                status: ctx.status,
+                backport_possible: ctx.backport_possible,
+                summary_tr: row.summary.clone(),
+                summary_en: row.summary,
+                reference: row.reference,
+                source_evidence_ids: ctx.evidence_ids.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// Matches ONLY `probed` Nmap service observations against the offline catalog and optional local SQLite NVD DB.
 /// Table guesses (`ServiceMethod::Table`) never generate CVE candidates.
 pub fn match_observations(observations: &[Observation], data_dir: Option<&Path>) -> Vec<Finding> {
     let catalog = load_catalog(data_dir);
@@ -403,6 +552,11 @@ pub fn match_observations(observations: &[Observation], data_dir: Option<&Path>)
                             findings.push(f);
                         }
                     }
+                    for f in match_sqlite(data_dir, &vendor, &prod, ver, &ctx) {
+                        if seen.insert((f.target.clone(), f.id.clone())) {
+                            findings.push(f);
+                        }
+                    }
                 }
             }
         }
@@ -425,27 +579,104 @@ pub fn match_observations(observations: &[Observation], data_dir: Option<&Path>)
                     findings.push(f);
                 }
             }
+            for f in match_sqlite(data_dir, vendor, prod, ver, &ctx) {
+                if seen.insert((f.target.clone(), f.id.clone())) {
+                    findings.push(f);
+                }
+            }
         }
     }
 
     sort_findings(&mut findings);
+
+    let mut per_target: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    findings.retain(|f| {
+        let count = per_target.entry(f.target.clone()).or_insert(0);
+        if *count >= MAX_FINDINGS_PER_TARGET {
+            false
+        } else {
+            *count += 1;
+            true
+        }
+    });
+
     findings
 }
 
 pub fn lookup(query: &str, version: Option<&str>, data_dir: Option<&Path>) -> Vec<Finding> {
+    lookup_limited(query, version, data_dir, None)
+}
+
+pub fn lookup_limited(
+    query: &str,
+    version: Option<&str>,
+    data_dir: Option<&Path>,
+    limit: Option<usize>,
+) -> Vec<Finding> {
     let catalog = load_catalog(data_dir);
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut findings = Vec::new();
+    let trimmed = query.trim();
+
+    if trimmed.to_ascii_uppercase().starts_with("CVE-") {
+        let target_id = trimmed.to_ascii_uppercase();
+        if let Some(entry) = catalog
+            .entries
+            .into_iter()
+            .find(|e| e.id.eq_ignore_ascii_case(&target_id))
+        {
+            seen.insert(entry.id.clone());
+            findings.push(Finding {
+                id: entry.id,
+                target: "lookup".into(),
+                service: format!("{} {}", entry.vendor, entry.product),
+                matched_cpe: None,
+                severity: entry.severity,
+                cvss: entry.cvss,
+                kev: entry.kev,
+                status: FindingStatus::NeedsVerification,
+                backport_possible: false,
+                summary_tr: entry.summary_tr,
+                summary_en: entry.summary_en,
+                reference: entry.reference,
+                source_evidence_ids: vec![],
+            });
+        } else if let Some(dir) = data_dir
+            && let Some(row) = cve_db::query_by_cve_id(dir, &target_id)
+        {
+            findings.push(Finding {
+                id: row.id,
+                target: "lookup".into(),
+                service: if row.product.is_empty() {
+                    "nvd".into()
+                } else {
+                    format!("{} {}", row.vendor, row.product)
+                },
+                matched_cpe: None,
+                severity: row.severity,
+                cvss: row.cvss,
+                kev: row.kev,
+                status: FindingStatus::NeedsVerification,
+                backport_possible: false,
+                summary_tr: row.summary.clone(),
+                summary_en: row.summary,
+                reference: row.reference,
+                source_evidence_ids: vec![],
+            });
+        }
+        return findings;
+    }
+
     let (vendor, product, cpe_ver, matched_cpe, status) =
-        if let Some((v, p, ver)) = parse_cpe(query) {
+        if let Some((v, p, ver)) = parse_cpe(trimmed) {
             (
                 v,
                 p,
                 ver,
-                Some(query.to_owned()),
+                Some(trimmed.to_owned()),
                 FindingStatus::NeedsVerification,
             )
-        } else if let Some((v, p)) = normalize_product_alias(query) {
+        } else if let Some((v, p)) = normalize_product_alias(trimmed) {
             (
                 v.to_owned(),
                 p.to_owned(),
@@ -456,7 +687,7 @@ pub fn lookup(query: &str, version: Option<&str>, data_dir: Option<&Path>) -> Ve
         } else {
             (
                 String::new(),
-                query.trim().to_ascii_lowercase(),
+                trimmed.to_ascii_lowercase(),
                 None,
                 None,
                 FindingStatus::Potential,
@@ -478,8 +709,8 @@ pub fn lookup(query: &str, version: Option<&str>, data_dir: Option<&Path>) -> Ve
                 id: entry.id.clone(),
                 target: "lookup".into(),
                 service: match effective_ver {
-                    Some(v) => format!("{query} {v}"),
-                    None => query.to_owned(),
+                    Some(v) => format!("{trimmed} {v}"),
+                    None => trimmed.to_owned(),
                 },
                 matched_cpe: matched_cpe.clone(),
                 severity: entry.severity,
@@ -495,7 +726,46 @@ pub fn lookup(query: &str, version: Option<&str>, data_dir: Option<&Path>) -> Ve
         }
     }
 
+    if let Some(dir) = data_dir {
+        let candidates = product_query_candidates(&product);
+        for row in cve_db::query_by_product(dir, &candidates) {
+            if !product_matches(&row.vendor, &row.product, &vendor, &product) {
+                continue;
+            }
+            let matches = match effective_ver {
+                Some(ver) => range_matches(&row.range, ver),
+                None => true,
+            };
+            if matches && seen.insert(row.id.clone()) {
+                findings.push(Finding {
+                    id: row.id,
+                    target: "lookup".into(),
+                    service: match effective_ver {
+                        Some(v) => format!("{trimmed} {v}"),
+                        None => trimmed.to_owned(),
+                    },
+                    matched_cpe: matched_cpe.clone(),
+                    severity: row.severity,
+                    cvss: row.cvss,
+                    kev: row.kev,
+                    status,
+                    backport_possible: backport,
+                    summary_tr: row.summary.clone(),
+                    summary_en: row.summary,
+                    reference: row.reference,
+                    source_evidence_ids: vec![],
+                });
+            }
+        }
+    }
+
     sort_findings(&mut findings);
+    if let Some(max) = limit
+        && max > 0
+        && findings.len() > max
+    {
+        findings.truncate(max);
+    }
     findings
 }
 
@@ -503,6 +773,7 @@ fn sort_findings(findings: &mut [Finding]) {
     findings.sort_by(|a, b| {
         a.severity
             .cmp(&b.severity)
+            .then_with(|| b.kev.cmp(&a.kev))
             .then_with(|| {
                 b.cvss
                     .unwrap_or(0.0)
@@ -527,6 +798,18 @@ pub fn status(data_dir: &Path) -> CatalogStatus {
         .and_then(|b| serde_json::from_slice::<KevFeed>(&b).ok())
         .map_or(0, |f| f.vulnerabilities.len());
     let effective = load_catalog(Some(data_dir));
+    let db = cve_db::stats(data_dir);
+    let overlap = if db.exists && db.cve_count > 0 {
+        let ids: Vec<String> = effective.entries.iter().map(|e| e.id.clone()).collect();
+        cve_db::count_overlap_ids(data_dir, &ids)
+    } else {
+        0
+    };
+    let effective_entries = effective
+        .entries
+        .len()
+        .saturating_add(db.cve_count)
+        .saturating_sub(overlap);
     CatalogStatus {
         bundled_entries: bundled.entries.len(),
         bundled_updated_at: bundled.updated_at,
@@ -534,25 +817,97 @@ pub fn status(data_dir: &Path) -> CatalogStatus {
         local_catalog_entries,
         kev_path,
         kev_entries,
-        effective_entries: effective.entries.len(),
+        nvd_db_path: db.path,
+        nvd_db_exists: db.exists,
+        nvd_db_size_bytes: db.size_bytes,
+        nvd_cve_count: db.cve_count,
+        nvd_range_count: db.range_count,
+        nvd_feeds_synced: db.feeds_synced,
+        nvd_last_updated: db.last_updated,
+        effective_entries,
     }
 }
 
+fn read_local_kev_ids(data_dir: &Path) -> Option<HashSet<String>> {
+    let bytes = read_bounded(&data_dir.join(LOCAL_KEV_FILE)).ok()?;
+    let feed = serde_json::from_slice::<KevFeed>(&bytes).ok()?;
+    Some(
+        feed.vulnerabilities
+            .into_iter()
+            .map(|v| v.cve_id.to_ascii_uppercase())
+            .collect(),
+    )
+}
+
+fn is_gzip_file(path: &Path) -> bool {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
+    {
+        return true;
+    }
+    let mut magic = [0u8; 2];
+    File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok()
+        && magic == [0x1f, 0x8b]
+}
+
 pub fn import_file(src: &Path, data_dir: &Path) -> Result<ImportSummary, String> {
-    let bytes = read_bounded(src)?;
-    let (kind, filename, entries) = if let Ok(catalog) = serde_json::from_slice::<Catalog>(&bytes) {
-        ("catalog", LOCAL_CATALOG_FILE, catalog.entries.len())
-    } else if let Ok(kev) = serde_json::from_slice::<KevFeed>(&bytes) {
-        ("cisa_kev", LOCAL_KEV_FILE, kev.vulnerabilities.len())
-    } else {
-        return Err("file must be a valid MERGEN CVE catalog JSON or CISA KEV JSON feed".into());
-    };
-    let dest = write_private_file(data_dir, filename, &bytes)?;
+    if is_gzip_file(src) {
+        let res = cve_db::ingest_nvd_gz_file(data_dir, "imported", "local", None, src)?;
+        if let Some(kev_ids) = read_local_kev_ids(data_dir) {
+            let _ = cve_db::apply_kev_ids(data_dir, &kev_ids);
+        }
+        return Ok(ImportSummary {
+            kind: "nvd_json_2_0".into(),
+            destination: cve_db::db_path(data_dir),
+            entries: res.cves_indexed,
+            sha256: res.sha256,
+        });
+    }
+
+    let len = fs::metadata(src)
+        .map_err(|e| format!("cannot stat {}: {e}", src.display()))?
+        .len();
+    if len <= MAX_IMPORT_BYTES {
+        let bytes = read_bounded(src)?;
+        if let Ok(catalog) = serde_json::from_slice::<Catalog>(&bytes) {
+            let dest = write_private_file(data_dir, LOCAL_CATALOG_FILE, &bytes)?;
+            return Ok(ImportSummary {
+                kind: "catalog".into(),
+                destination: dest,
+                entries: catalog.entries.len(),
+                sha256: sha256_hex(&bytes),
+            });
+        }
+        if let Ok(kev) = serde_json::from_slice::<KevFeed>(&bytes) {
+            let kev_ids: HashSet<String> = kev
+                .vulnerabilities
+                .iter()
+                .map(|v| v.cve_id.to_ascii_uppercase())
+                .collect();
+            let dest = write_private_file(data_dir, LOCAL_KEV_FILE, &bytes)?;
+            let _ = cve_db::apply_kev_ids(data_dir, &kev_ids);
+            return Ok(ImportSummary {
+                kind: "cisa_kev".into(),
+                destination: dest,
+                entries: kev.vulnerabilities.len(),
+                sha256: sha256_hex(&bytes),
+            });
+        }
+    }
+
+    let res = cve_db::ingest_nvd_json_file(data_dir, "imported", "local", None, src)?;
+    if let Some(kev_ids) = read_local_kev_ids(data_dir) {
+        let _ = cve_db::apply_kev_ids(data_dir, &kev_ids);
+    }
     Ok(ImportSummary {
-        kind: kind.to_owned(),
-        destination: dest,
-        entries,
-        sha256: sha256_hex(&bytes),
+        kind: "nvd_json_2_0".into(),
+        destination: cve_db::db_path(data_dir),
+        entries: res.cves_indexed,
+        sha256: res.sha256,
     })
 }
 
@@ -585,13 +940,154 @@ pub fn update_kev(data_dir: &Path) -> Result<ImportSummary, String> {
     }
     let feed: KevFeed = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("downloaded file is not valid CISA KEV JSON: {e}"))?;
+    let kev_ids: HashSet<String> = feed
+        .vulnerabilities
+        .iter()
+        .map(|v| v.cve_id.to_ascii_uppercase())
+        .collect();
     let dest = write_private_file(data_dir, LOCAL_KEV_FILE, &output.stdout)?;
+    let _ = cve_db::apply_kev_ids(data_dir, &kev_ids);
     Ok(ImportSummary {
         kind: "cisa_kev".into(),
         destination: dest,
         entries: feed.vulnerabilities.len(),
         sha256: sha256_hex(&output.stdout),
     })
+}
+
+fn current_utc_year() -> u16 {
+    OffsetDateTime::now_utc()
+        .year()
+        .max(cve_db::NVD_MIN_YEAR as i32) as u16
+}
+
+fn default_since_year(current_year: u16) -> u16 {
+    current_year.saturating_sub(4).max(cve_db::NVD_MIN_YEAR)
+}
+
+pub fn plan_update(data_dir: &Path, options: &UpdateOptions) -> Result<UpdatePlan, String> {
+    let current = current_utc_year();
+    let include_nvd = matches!(options.source, UpdateSource::All | UpdateSource::Nvd);
+    let include_kev = matches!(options.source, UpdateSource::All | UpdateSource::Kev);
+
+    let (start_year, end_year, nvd_feeds) = if include_nvd {
+        let start = if options.full {
+            cve_db::NVD_MIN_YEAR
+        } else {
+            options
+                .since_year
+                .unwrap_or_else(|| default_since_year(current))
+        };
+        if start < cve_db::NVD_MIN_YEAR || start > current {
+            return Err(format!(
+                "invalid --since year {start}; expected {}..={current}",
+                cve_db::NVD_MIN_YEAR
+            ));
+        }
+        let mut feeds: Vec<String> = (start..=current)
+            .map(|y| format!("nvdcve-2.0-{y}"))
+            .collect();
+        feeds.push("nvdcve-2.0-modified".into());
+        feeds.push("nvdcve-2.0-recent".into());
+        (Some(start), Some(current), feeds)
+    } else {
+        (None, None, Vec::new())
+    };
+
+    Ok(UpdatePlan {
+        source: options.source,
+        start_year,
+        end_year,
+        nvd_feeds,
+        include_kev,
+        db_path: cve_db::db_path(data_dir),
+        kev_path: data_dir.join(LOCAL_KEV_FILE),
+        base_url: cve_db::NVD_FEED_BASE_URL.into(),
+        kev_url: CISA_KEV_URL.into(),
+    })
+}
+
+pub fn run_update<F>(
+    data_dir: &Path,
+    options: &UpdateOptions,
+    mut on_progress: F,
+) -> Result<UpdateSummary, String>
+where
+    F: FnMut(&str),
+{
+    let plan = plan_update(data_dir, options)?;
+    let mut feeds = Vec::new();
+
+    for feed_name in &plan.nvd_feeds {
+        on_progress(&format!("[meta] {feed_name}..."));
+        let meta = cve_db::fetch_meta(feed_name)?;
+        if cve_db::feed_sha256(data_dir, feed_name).as_deref() == Some(meta.sha256.as_str()) {
+            on_progress(&format!("[skip] {feed_name} (güncel)"));
+            feeds.push(FeedUpdateResult {
+                feed_name: feed_name.clone(),
+                status: "skipped".into(),
+                cves_indexed: 0,
+                cves_rejected: 0,
+                ranges_indexed: 0,
+            });
+            continue;
+        }
+        let mb = (meta.gz_size as f64) / (1024.0 * 1024.0);
+        on_progress(&format!("[down] {feed_name}.json.gz ({mb:.1} MiB)..."));
+        let tmp_gz = cve_db::download_feed_gz(data_dir, feed_name)?;
+        on_progress(&format!("[idx ] {feed_name} -> cve.sqlite3..."));
+        let res = cve_db::ingest_nvd_gz_file(
+            data_dir,
+            feed_name,
+            &meta.last_modified,
+            Some(&meta.sha256),
+            tmp_gz.path(),
+        )?;
+        drop(tmp_gz);
+        on_progress(&format!(
+            "[ ok ] {feed_name}: {} CVE, {} aralık, {} reddedilen",
+            res.cves_indexed, res.ranges_indexed, res.cves_rejected
+        ));
+        feeds.push(FeedUpdateResult {
+            feed_name: feed_name.clone(),
+            status: "updated".into(),
+            cves_indexed: res.cves_indexed,
+            cves_rejected: res.cves_rejected,
+            ranges_indexed: res.ranges_indexed,
+        });
+    }
+
+    let mut kev_entries = None;
+    let mut kev_matched_in_db = 0usize;
+    if plan.include_kev {
+        on_progress("[down] CISA KEV...");
+        let summary = update_kev(data_dir)?;
+        kev_entries = Some(summary.entries);
+        if let Some(kev_ids) = read_local_kev_ids(data_dir) {
+            kev_matched_in_db = cve_db::apply_kev_ids(data_dir, &kev_ids)?;
+        }
+        on_progress(&format!(
+            "[ ok ] CISA KEV: {} kayıt ({kev_matched_in_db} eşleşti)",
+            summary.entries
+        ));
+    } else if let Some(kev_ids) = read_local_kev_ids(data_dir) {
+        kev_matched_in_db = cve_db::apply_kev_ids(data_dir, &kev_ids)?;
+    }
+
+    let st = cve_db::stats(data_dir);
+    Ok(UpdateSummary {
+        feeds,
+        kev_entries,
+        kev_matched_in_db,
+        db_cve_count: st.cve_count,
+        db_range_count: st.range_count,
+        db_size_bytes: st.size_bytes,
+        db_path: st.path,
+    })
+}
+
+pub fn purge(data_dir: &Path) -> Result<PurgeSummary, String> {
+    cve_db::purge(data_dir)
 }
 
 fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
@@ -722,5 +1218,24 @@ mod tests {
     fn bundled_catalog_is_valid_and_nonempty() {
         let catalog = load_catalog(None);
         assert!(catalog.entries.len() >= 30);
+    }
+
+    #[test]
+    fn parses_cpe23_update_and_checks_min_excl() {
+        assert_eq!(
+            parse_cpe("cpe:2.3:a:openbsd:openssh:8.2:p1:*:*:*:*:*:*"),
+            Some(("openbsd".into(), "openssh".into(), Some("8.2p1".into())))
+        );
+        let r = VersionRange {
+            exact: None,
+            min_incl: None,
+            min_excl: Some("1.20.0".into()),
+            max_excl: Some("1.25.0".into()),
+            max_incl: None,
+        };
+        assert!(!range_matches(&r, "1.20.0"));
+        assert!(range_matches(&r, "1.20.1"));
+        assert!(range_matches(&r, "1.24.9"));
+        assert!(!range_matches(&r, "1.25.0"));
     }
 }
