@@ -110,6 +110,15 @@ impl Lab {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("home")).unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let curl_wrapper = bin.join("curl");
+        fs::write(
+            &curl_wrapper,
+            "#!/bin/sh\nif [ \"$1\" = \"-q\" ] && [ \"$2\" = \"--version\" ]; then\n  printf 'curl 8.22.0 (test-host-wrapper)\\n'\n  exit 0\nfi\nexec /usr/bin/curl \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&curl_wrapper, fs::Permissions::from_mode(0o700)).unwrap();
         let data = root.path().join("data");
         Self { root, data }
     }
@@ -251,6 +260,7 @@ fn explicit_url_is_one_get_at_the_given_path_without_config_proxy_or_redirect() 
 }
 
 #[test]
+#[ignore = "requires Kali host bubblewrap 0.13.1 and feroxbuster 2.13.1"]
 fn standard_keeps_soft404_evidence_and_same_length_real_page_with_bounded_recursion() {
     let lab = Lab::new();
     let original = lab.root.path().join("words.txt");
@@ -473,7 +483,7 @@ fn unavailable_bubblewrap_version_or_namespace_keeps_http_and_skips_directory_re
         );
         let lab = Lab::new();
         let bin = lab.root.path().join("bin");
-        fs::create_dir(&bin).unwrap();
+        fs::create_dir_all(&bin).unwrap();
         let bwrap = bin.join("bwrap");
         fs::write(
             &bwrap,
@@ -542,6 +552,7 @@ exit 1
 }
 
 #[test]
+#[ignore = "requires Kali host bubblewrap 0.13.1 and feroxbuster 2.13.1"]
 fn cancelling_real_directory_discovery_keeps_completed_http_evidence() {
     let origin = Observer::routed(
         |request| {
@@ -874,7 +885,7 @@ fn separate_virtual_hosts_keep_their_dns_snapshot_host_and_tls_sni() {
     let origin = TlsObserver::new();
     let lab = Lab::new();
     let bin = lab.root.path().join("bin");
-    fs::create_dir(&bin).unwrap();
+    fs::create_dir_all(&bin).unwrap();
     let resolver = bin.join("getent");
     fs::write(
         &resolver,
