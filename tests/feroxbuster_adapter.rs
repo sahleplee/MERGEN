@@ -101,7 +101,7 @@ fn version_banners_require_supported_versions_and_no_extra_output() {
 }
 
 #[test]
-fn bundled_words_are_the_exact_pinned_seclists_file() {
+fn bundled_words_are_the_exact_curated_default_list() {
     assert_eq!(
         Sha256::digest(feroxbuster::DEFAULT_WORDLIST)
             .iter()
@@ -114,8 +114,10 @@ fn bundled_words_are_the_exact_pinned_seclists_file() {
             .unwrap()
             .lines()
             .count(),
-        10
+        347
     );
+    assert_eq!(feroxbuster::threads_for_rate(5), 1);
+    assert_eq!(feroxbuster::threads_for_rate(20), 4);
 }
 
 #[test]

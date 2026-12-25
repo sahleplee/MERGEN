@@ -19,8 +19,8 @@ impl Profile {
                 Self::Standard => TcpPorts::All,
             },
             max_network_tasks: 2,
-            rustscan_connections: 64,
-            http_requests_per_second: 5,
+            rustscan_connections: 1500,
+            http_requests_per_second: 20,
             http_concurrency: 2,
             directory_depth: match self {
                 Self::Quick => None,
@@ -44,7 +44,7 @@ pub enum TcpPorts {
 pub struct Limits {
     pub tcp_ports: TcpPorts,
     pub max_network_tasks: u8,
-    pub rustscan_connections: u8,
+    pub rustscan_connections: u16,
     pub http_requests_per_second: u32,
     pub http_concurrency: u8,
     pub directory_depth: Option<u8>,

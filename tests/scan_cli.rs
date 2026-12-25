@@ -282,7 +282,7 @@ esac
 if [ "$1" = "--version" ]; then printf 'Nmap version 7.991\n'; exit 0; fi
 for arg do target="$arg"; done
 printf '%s\n' "$target" >> '{root}/calls'
-case "$target:$7" in
+case "$target:$6" in
 127.0.0.1:1,*) sleep 0.3; port=1; extra='<extraports state="closed" count="999"/>' ;;
 127.0.0.1:*) sleep 5; exit 92 ;;
 127.0.0.2:18081) port=18081; extra='' ;;

@@ -16,8 +16,8 @@ pub struct OriginBudget {
 
 impl OriginBudget {
     pub fn new(timeout: Duration, rate: u32) -> Result<Self, String> {
-        if !(1..=5).contains(&rate) {
-            return Err("HTTP rate must be between 1 and 5".into());
+        if !(1..=50).contains(&rate) {
+            return Err("HTTP rate must be between 1 and 50".into());
         }
         let now = Instant::now();
         Ok(Self {

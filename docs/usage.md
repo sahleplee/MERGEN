@@ -90,7 +90,7 @@ Eksik paketleri incelemek ve onaylı olarak kurmak için:
 ./bin/mergen scan 127.0.0.1 --ports 18080,18081 --profile quick --task-timeout 20 --yes
 
 # Doğrudan URL taraması (yalnız web yetkisi; port taraması başlatmaz)
-./bin/mergen scan http://127.0.0.1:18080/app/ --profile standard --wordlist words.txt --http-rate 5 --task-timeout 60 --yes
+./bin/mergen scan http://127.0.0.1:18080/app/ --profile standard --wordlist words.txt --http-rate 20 --task-timeout 60 --yes
 
 # Kapsam dosyası ile
 ./bin/mergen scan --scope scope.toml --profile standard --yes
@@ -102,8 +102,9 @@ Eksik paketleri incelemek ve onaylı olarak kurmak için:
 Önemli bayraklar:
 - `--profile quick|standard`: `quick` ilk 1.000 port + Nmap + HTTP doğrulama; `standard` 1–65535 + Nmap + HTTP + izole Feroxbuster (başlangıç yoluna göre en çok 2 alt seviye).
 - `--ports <list>`: yalnız açık IPv4 ağ hedefiyle kullanılır.
-- `--wordlist <path>`: yalnız `standard` için yerel, en çok 1 MiB UTF-8 göreli yol listesi.
-- `--http-rate 1..=5`: native HTTP ve Feroxbuster kelime hızı (varsayılan `5`). Her Ferox görevi normal başlangıç GET'ine ek 2 kullanıcı onaylı kontrol GET'i yapabilir.
+- `--wordlist <path>`: yalnız `standard` için yerel, en çok 1 MiB UTF-8 göreli yol listesi (varsayılan: gömülü 347 girdilik yüksek sinyalli liste).
+- `--batch-size 64..=4500`: RustScan paralel bağlantı batch boyutu (varsayılan `1500`, `--ulimit 5000` ve `--timeout 1500` ms ile).
+- `--http-rate 1..=50`: native HTTP ve Feroxbuster istek hızı (varsayılan `20`; `<=5` için 1 thread, `>5` için 4 thread). Her Ferox görevi normal başlangıç GET'ine ek 2 kullanıcı onaylı kontrol GET'i yapabilir.
 - `--task-timeout 1..=1800`: bütçe üst sınırlarını saniye cinsinden daraltır.
 - `--passive-scripts`: yalnız pasif Nmap betiklerini (`http-title,ssl-cert,ssh2-enum-algos`) ekler.
 - `--preset <name>`: `mergen presets save` ile kaydedilen tarama şablonunu uygular.

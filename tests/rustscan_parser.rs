@@ -187,7 +187,7 @@ fn quick_list_is_pinned_to_upstream_241_and_standard_covers_tcp() {
 
 #[test]
 fn arguments_disable_scripts_configs_and_bound_connection_concurrency() {
-    let args: Vec<_> = rustscan::args(TARGET, &ports(&[80, 443]))
+    let args: Vec<_> = rustscan::args(TARGET, &ports(&[80, 443]), rustscan::DEFAULT_BATCH_SIZE)
         .into_iter()
         .map(|arg| arg.into_string().unwrap())
         .collect();
@@ -200,25 +200,35 @@ fn arguments_disable_scripts_configs_and_bound_connection_concurrency() {
             "--no-config",
             "--config-path",
             "/dev/null",
+            "--ulimit",
+            "5000",
             "--batch-size",
-            "64",
+            "1500",
+            "--timeout",
+            "1500",
             "--addresses",
             "192.0.2.10",
             "--ports",
             "80,443"
         ]
     );
+    let custom: Vec<_> = rustscan::args(TARGET, &ports(&[80]), 500)
+        .into_iter()
+        .map(|arg| arg.into_string().unwrap())
+        .collect();
+    assert!(custom.windows(2).any(|w| w == ["--ulimit", "5000"]));
+    assert!(custom.windows(2).any(|w| w == ["--batch-size", "500"]));
 }
 
 #[test]
 fn dense_and_fragmented_sets_fit_linux_per_argument_limit() {
     let all = rustscan::ports(Profile::Standard, &BTreeSet::new());
-    let args = rustscan::args(TARGET, &all);
-    assert_eq!(&args[10..], ["--range", "1-65535"]);
+    let args = rustscan::args(TARGET, &all, rustscan::DEFAULT_BATCH_SIZE);
+    assert_eq!(&args[14..], ["--range", "1-65535"]);
     let sparse: BTreeSet<u16> = (1..=65535).step_by(2).collect();
-    let args = rustscan::args(TARGET, &sparse);
+    let args = rustscan::args(TARGET, &sparse, rustscan::DEFAULT_BATCH_SIZE);
     let mut recovered = BTreeSet::new();
-    let (pairs, remainder) = args[10..].as_chunks::<2>();
+    let (pairs, remainder) = args[14..].as_chunks::<2>();
     assert!(remainder.is_empty());
     for pair in pairs {
         assert_eq!(pair[0], "--ports");
@@ -242,5 +252,5 @@ fn nmap_range_format_preserves_endpoints_and_fragmented_ports() {
 #[test]
 #[should_panic(expected = "invalid authorized TCP port set")]
 fn empty_arguments_cannot_silently_expand_to_default_all_ports() {
-    rustscan::args(TARGET, &BTreeSet::new());
+    rustscan::args(TARGET, &BTreeSet::new(), rustscan::DEFAULT_BATCH_SIZE);
 }

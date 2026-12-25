@@ -101,6 +101,7 @@ pub struct ScanOptions {
     pub passive_scripts: bool,
     pub resume_scan_id: Option<String>,
     pub http_rate: u32,
+    pub batch_size: u16,
     pub wordlist: Option<PathBuf>,
     pub data_directory: PathBuf,
 }
@@ -191,9 +192,10 @@ pub fn validate(options: &ScanOptions) -> Result<(), String> {
     }
     if options.scope.network.len() > 256
         || options.ports.contains(&0)
-        || !(1..=5).contains(&options.http_rate)
+        || !(1..=50).contains(&options.http_rate)
+        || !(rustscan::MIN_BATCH_SIZE..=rustscan::MAX_BATCH_SIZE).contains(&options.batch_size)
     {
-        return Err("invalid IPv4 target count, TCP port or HTTP rate".into());
+        return Err("invalid IPv4 target count, TCP port, HTTP rate or RustScan batch size".into());
     }
     if options.scope.network.is_empty() && !options.ports.is_empty() {
         return Err("--ports requires an explicitly permitted IPv4 network target".into());
@@ -208,8 +210,8 @@ pub fn preview_program() -> String {
     find_program("rustscan").map_or_else(|| "rustscan".into(), |path| path.display().to_string())
 }
 
-pub fn preview_args(target: Ipv4Addr, ports: &BTreeSet<u16>) -> Vec<String> {
-    rustscan::args(target, ports)
+pub fn preview_args(target: Ipv4Addr, ports: &BTreeSet<u16>, batch_size: u16) -> Vec<String> {
+    rustscan::args(target, ports, batch_size)
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect()
@@ -349,6 +351,7 @@ async fn execute_confirmed(
             let timeout = u32::try_from(options.timeout.as_secs()).unwrap_or(u32::MAX);
             limits.port_discovery_seconds = limits.port_discovery_seconds.min(timeout);
             limits.service_detection_seconds = limits.service_detection_seconds.min(timeout);
+            limits.rustscan_connections = options.batch_size;
             limits.http_requests_per_second = options.http_rate;
             limits.directory_seconds = limits.directory_seconds.min(timeout);
             let report = Report {
@@ -397,7 +400,7 @@ async fn execute_confirmed(
             &artifact_dir,
             Stage {
                 program: &rustscan_program,
-                args: rustscan::args(target, &discovery_ports),
+                args: rustscan::args(target, &discovery_ports, options.batch_size),
                 version: &rustscan_version,
                 target: target.to_string(),
                 label: &discovery_label,
@@ -434,6 +437,12 @@ async fn execute_confirmed(
             None => discovery.code,
         };
         finish_task(&mut report, index, code)?;
+        report_task_finished(
+            &discovery.label,
+            discovery.elapsed_secs,
+            report.observations.len(),
+            code,
+        );
         if let Some(hash) = &rustscan_sha256 {
             let detail = report.tasks[index].detail.get_or_insert_default();
             detail.push_str(&format!("; qualified Kali package 2.4.1-0kali1 identity: reported {rustscan_version}, executable SHA-256 {hash}"));
@@ -504,6 +513,12 @@ async fn execute_confirmed(
                 None => service.code,
             };
             finish_task(&mut report, index, code)?;
+            report_task_finished(
+                &service.label,
+                service.elapsed_secs,
+                report.observations.len(),
+                code,
+            );
             store.save(&report).map_err(storage_error)?;
             codes.push(code);
             if code == 130 {
@@ -619,8 +634,10 @@ pub(crate) fn finalize_report(
 
 pub(crate) struct StageResult {
     pub(crate) index: usize,
+    pub(crate) label: String,
     pub(crate) bytes: Option<Vec<u8>>,
     pub(crate) code: u8,
+    pub(crate) elapsed_secs: f64,
 }
 
 pub(crate) struct Stage<'a> {
@@ -800,10 +817,21 @@ pub(crate) async fn run_stage(
         }
     };
     let elapsed = started.elapsed().as_secs_f64();
+    report.tasks[index].detail = Some(detail);
+    Ok(StageResult {
+        index,
+        label: label.to_owned(),
+        bytes,
+        code,
+        elapsed_secs: elapsed,
+    })
+}
+
+pub(crate) fn report_task_finished(label: &str, elapsed_secs: f64, observations: usize, code: u8) {
     let emitted_end = emit_event(ScanEvent::TaskFinished {
         label: label.to_owned(),
-        elapsed_secs: elapsed,
-        observations: report.observations.len(),
+        elapsed_secs,
+        observations,
         code,
     });
     if !emitted_end {
@@ -827,19 +855,11 @@ pub(crate) async fn run_stage(
             })
         };
         if crate::display::Lang::active().is_tr() {
-            println!(
-                "{tag}     {label} ({elapsed:.1} sn, toplam {} gözlem)",
-                report.observations.len()
-            );
+            println!("{tag}     {label} ({elapsed_secs:.1} sn, toplam {observations} gözlem)");
         } else {
-            println!(
-                "{tag}      {label} ({elapsed:.1}s, {} observations)",
-                report.observations.len()
-            );
+            println!("{tag}      {label} ({elapsed_secs:.1}s, {observations} observations)");
         }
     }
-    report.tasks[index].detail = Some(detail);
-    Ok(StageResult { index, bytes, code })
 }
 
 fn skip_stage(
@@ -872,8 +892,10 @@ fn skip_stage(
     }
     Ok(StageResult {
         index,
+        label: label.to_owned(),
         bytes: None,
         code: 3,
+        elapsed_secs: 0.0,
     })
 }
 
@@ -979,7 +1001,7 @@ pub(crate) async fn tool_version(
 }
 
 fn nmap_args(target: Ipv4Addr, ports: &BTreeSet<u16>, passive_scripts: bool) -> Vec<OsString> {
-    let mut args: Vec<OsString> = ["-sT", "-Pn", "-n", "-sV", "--version-light", "-p"]
+    let mut args: Vec<OsString> = ["-sT", "-Pn", "-n", "-sV", "-p"]
         .into_iter()
         .map(OsString::from)
         .collect();
@@ -1219,6 +1241,8 @@ mod tests {
             .into_iter()
             .map(|a| a.into_string().unwrap())
             .collect();
+        assert!(default_args.iter().any(|a| a == "-sV"));
+        assert!(!default_args.iter().any(|a| a == "--version-light"));
         assert!(!default_args.iter().any(|a| a.starts_with("--script")));
         let script_args: Vec<_> = super::nmap_args(std::net::Ipv4Addr::LOCALHOST, &ports, true)
             .into_iter()

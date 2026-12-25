@@ -309,10 +309,13 @@ fn seeds(report: &Report) -> Vec<Seed> {
         else {
             continue;
         };
-        if !matches!(name.as_str(), "http" | "http-alt" | "https" | "https-alt") {
+        if !matches!(
+            name.as_str(),
+            "http" | "http-alt" | "http-proxy" | "https" | "https-alt" | "https-proxy" | "ssl/http"
+        ) {
             continue;
         }
-        let scheme = if *tls || name.starts_with("https") {
+        let scheme = if *tls || name.starts_with("https") || name.starts_with("ssl/") {
             "https"
         } else {
             "http"
@@ -587,6 +590,7 @@ impl WebRun<'_> {
         let mut code = 0;
         let mut addresses = Vec::new();
         let task;
+        let mut dns_stage_info: Option<(String, f64)> = None;
         let resolver;
         if let Some(address) = seed.address {
             addresses.push(address);
@@ -641,6 +645,7 @@ impl WebRun<'_> {
             .await?;
             task = result.index;
             code = result.code;
+            dns_stage_info = Some((result.label, result.elapsed_secs));
             if let Some(bytes) = result.bytes {
                 match web::parse_addresses(&bytes) {
                     Ok(parsed) => addresses = parsed.into_iter().collect(),
@@ -668,6 +673,14 @@ impl WebRun<'_> {
         if code != 0 {
             self.codes.push(code);
             self.save()?;
+            if let Some((stage_label, elapsed)) = dns_stage_info {
+                crate::scan::report_task_finished(
+                    &stage_label,
+                    elapsed,
+                    self.report.observations.len(),
+                    code,
+                );
+            }
             return Ok(None);
         }
         let address = selected.expect("permitted address");
@@ -682,6 +695,14 @@ impl WebRun<'_> {
         let parent = (self.report.tasks[task].id.clone(), evidence);
         self.dns.insert(host, (addresses, parent.clone()));
         self.save()?;
+        if let Some((stage_label, elapsed)) = dns_stage_info {
+            crate::scan::report_task_finished(
+                &stage_label,
+                elapsed,
+                self.report.observations.len(),
+                code,
+            );
+        }
         Ok(Some((address, parent)))
     }
 
@@ -790,6 +811,12 @@ impl WebRun<'_> {
         }
         checked.code = code;
         finish_task(self.report, task, code)?;
+        crate::scan::report_task_finished(
+            &result.label,
+            result.elapsed_secs,
+            self.report.observations.len(),
+            code,
+        );
         self.codes.push(code);
         self.save()?;
         self.checked.insert(key, checked.clone());
@@ -960,6 +987,12 @@ impl WebRun<'_> {
             smoke.code
         };
         finish_task(self.report, smoke.index, smoke_code)?;
+        crate::scan::report_task_finished(
+            &smoke.label,
+            smoke.elapsed_secs,
+            self.report.observations.len(),
+            smoke_code,
+        );
         self.save()?;
         if smoke_code != 0 {
             self.skip("directory_discovery", base.as_str(), "Bubblewrap namespace/mount or Feroxbuster version check failed; no directory requests started", parents, if smoke_code == 130 { 130 } else { 3 })?;
@@ -1033,7 +1066,11 @@ impl WebRun<'_> {
         detail.push_str(&format!("; one normal base GET at the selected word rate plus two user-approved additional startup control GETs; subsequent word rate {}/s; snapshot SHA-256 {}; shared origin deadline; native recursion disabled", self.settings.rate, prepared.wordlist_sha256));
         finish_task(self.report, result.index, code)?;
         self.codes.push(code);
-        for response in &responses {
+        let actionable: Vec<_> = responses
+            .into_iter()
+            .filter(|response| response.status != 404)
+            .collect();
+        for response in &actionable {
             self.report
                 .observations
                 .push(Observation::DirectoryCandidate {
@@ -1044,8 +1081,14 @@ impl WebRun<'_> {
                 });
         }
         self.save()?;
+        crate::scan::report_task_finished(
+            &result.label,
+            result.elapsed_secs,
+            self.report.observations.len(),
+            code,
+        );
         let parent = (self.report.tasks[result.index].id.clone(), evidence);
-        Ok(responses
+        Ok(actionable
             .into_iter()
             .map(|response| (response, parent.clone()))
             .collect())
@@ -1093,4 +1136,87 @@ fn hex(bytes: &[u8]) -> String {
 }
 fn error(error: impl std::fmt::Display) -> ScanError {
     (1, error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seeds;
+    use crate::{
+        model::{Evidence, Observation, Profile, REPORT_SCHEMA_VERSION, Report, Scan, ScanStatus},
+        scope::Scope,
+    };
+    use std::{net::Ipv4Addr, num::NonZeroU16, path::PathBuf};
+
+    #[test]
+    fn seeds_include_http_proxy_and_ssl_http_probed_services() {
+        let ip: Ipv4Addr = "10.0.0.5".parse().unwrap();
+        let report = Report {
+            schema_version: REPORT_SCHEMA_VERSION,
+            scan: Scan {
+                id: "scan-seed".into(),
+                modules: vec![],
+                scope: Scope::parse(Some("10.0.0.5"), None).unwrap(),
+                profile: Profile::Standard,
+                limits: Profile::Standard.limits(),
+                insecure_tls: false,
+                status: ScanStatus::Running,
+                started_at: "2026-12-25T00:00:00Z".into(),
+                finished_at: None,
+            },
+            tasks: vec![],
+            observations: vec![
+                Observation::Service {
+                    address: ip,
+                    port: NonZeroU16::new(8080).unwrap(),
+                    name: "http-proxy".into(),
+                    method: crate::model::ServiceMethod::Probed,
+                    tls: false,
+                    product: Some("Gunicorn".into()),
+                    version: None,
+                    extrainfo: None,
+                    cpes: vec![],
+                    scripts: vec![],
+                    evidence_id: "ev1".into(),
+                },
+                Observation::Service {
+                    address: ip,
+                    port: NonZeroU16::new(8443).unwrap(),
+                    name: "ssl/http".into(),
+                    method: crate::model::ServiceMethod::Probed,
+                    tls: false,
+                    product: None,
+                    version: None,
+                    extrainfo: None,
+                    cpes: vec![],
+                    scripts: vec![],
+                    evidence_id: "ev2".into(),
+                },
+            ],
+            evidence: vec![
+                Evidence {
+                    id: "ev1".into(),
+                    task_id: "t1".into(),
+                    path: PathBuf::from("scan-seed/nmap.stdout"),
+                    sha256: None,
+                    location: None,
+                    truncated: false,
+                },
+                Evidence {
+                    id: "ev2".into(),
+                    task_id: "t1".into(),
+                    path: PathBuf::from("scan-seed/nmap.stdout"),
+                    sha256: None,
+                    location: None,
+                    truncated: false,
+                },
+            ],
+            findings: vec![],
+        };
+        let urls: Vec<_> = seeds(&report)
+            .into_iter()
+            .map(|s| s.url.to_string())
+            .collect();
+        assert!(urls.contains(&"http://10.0.0.5:8080/".into()), "{urls:?}");
+        assert!(urls.contains(&"https://10.0.0.5:8443/".into()), "{urls:?}");
+    }
 }

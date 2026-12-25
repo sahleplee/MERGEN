@@ -16,8 +16,15 @@ pub const SUPPORTED_VERSION: &str = "2.13.1";
 pub const BWRAP_VERSION: &str = "0.13.1";
 pub const DEFAULT_WORDLIST: &[u8] = include_bytes!("../../config/web-small.txt");
 pub const DEFAULT_WORDLIST_SHA256: &str =
-    "e3f2670c51cdb50556916d650ba7b144c589c144912cbf598ae8b0d942247b7f";
+    "1bdfc0c88acf4f4030acf573a18ab456416acd2cc7e609c6a439de5aa75047b4";
+pub const MIN_HTTP_RATE: u32 = 1;
+pub const MAX_HTTP_RATE: u32 = 50;
+pub const DEFAULT_HTTP_RATE: u32 = 20;
 const MAX_WORDLIST_BYTES: u64 = 1024 * 1024;
+
+pub const fn threads_for_rate(rate: u32) -> u32 {
+    if rate <= 5 { 1 } else { 4 }
+}
 
 pub struct FeroxSpec<'a> {
     pub url: &'a Url,
@@ -64,7 +71,7 @@ pub fn prepare(
     ferox_path: &Path,
     bwrap_path: &Path,
 ) -> Result<PreparedFerox, String> {
-    if !(1..=5).contains(&spec.rate)
+    if !(MIN_HTTP_RATE..=MAX_HTTP_RATE).contains(&spec.rate)
         || !matches!(spec.url.scheme(), "http" | "https")
         || spec.url.host().is_none()
         || matches!(spec.url.host(), Some(Host::Ipv6(_)))
@@ -191,7 +198,7 @@ pub fn prepare(
             "--methods",
             "GET",
             "--threads",
-            "1",
+            &threads_for_rate(spec.rate).to_string(),
             "--scan-limit",
             "1",
             "--no-recursion",
@@ -433,7 +440,7 @@ pub fn parse_completed(
                     || config.collect_words
                     || config.collect_extensions
                     || config.collect_backups
-                    || config.threads != 1
+                    || config.threads != threads_for_rate(rate)
                     || config.scan_limit != 1
                     || config.rate_limit != rate
                     || config.insecure != insecure_tls

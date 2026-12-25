@@ -100,9 +100,12 @@ enum Command {
         /// standard profilde kullanılacak yerel UTF-8 wordlist dosyası (en çok 1 MiB).
         #[arg(long)]
         wordlist: Option<PathBuf>,
-        /// Saniyedeki HTTP istek sınırı (1..=5).
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=5))]
+        /// Saniyedeki HTTP istek sınırı (1..=50, varsayılan: 20).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=50))]
         http_rate: Option<u32>,
+        /// RustScan paralel bağlantı batch boyutu (64..=4500, varsayılan: 1500).
+        #[arg(long, value_parser = clap::value_parser!(u16).range(64..=4500))]
+        batch_size: Option<u16>,
         /// Görev/origin süre sınırı üst limiti (saniye, 1..=1800).
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1800))]
         task_timeout: Option<u32>,
@@ -200,8 +203,10 @@ enum PresetsCommand {
         ports: Vec<NonZeroU16>,
         #[arg(long)]
         wordlist: Option<PathBuf>,
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=5))]
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=50))]
         http_rate: Option<u32>,
+        #[arg(long, value_parser = clap::value_parser!(u16).range(64..=4500))]
+        batch_size: Option<u16>,
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1800))]
         task_timeout: Option<u32>,
         #[arg(long)]
@@ -511,6 +516,7 @@ fn run(
             mut ports,
             wordlist,
             http_rate,
+            batch_size,
             task_timeout,
             yes,
         } => {
@@ -579,6 +585,9 @@ fn run(
                         .as_ref()
                         .map(|r| r.scan.limits.http_requests_per_second)
                 });
+            let effective_batch_size = batch_size
+                .or_else(|| loaded_preset.as_ref().and_then(|p| p.batch_size))
+                .unwrap_or(mergen::adapters::rustscan::DEFAULT_BATCH_SIZE);
             let effective_task_timeout = task_timeout
                 .or_else(|| loaded_preset.as_ref().and_then(|p| p.task_timeout))
                 .or_else(|| {
@@ -628,6 +637,7 @@ fn run(
                 }
             }
             let mut limits = effective_profile.limits();
+            limits.rustscan_connections = effective_batch_size;
             if let Some(rate) = effective_http_rate {
                 limits.http_requests_per_second = rate;
             }
@@ -649,6 +659,7 @@ fn run(
                     passive_scripts: effective_passive_scripts,
                     resume_scan_id: resume,
                     http_rate: limits.http_requests_per_second,
+                    batch_size: effective_batch_size,
                     wordlist: effective_wordlist.clone(),
                     data_directory: data_directory.clone(),
                 };
@@ -750,7 +761,7 @@ fn run(
             let preview_argv: Vec<_> = scope
                 .network
                 .iter()
-                .map(|target| scan::preview_args(*target, &effective_ports))
+                .map(|target| scan::preview_args(*target, &effective_ports, effective_batch_size))
                 .collect();
             let preview = json!({
                 "stage": "P3 scoped discovery",
@@ -853,6 +864,7 @@ fn run(
                     ports,
                     wordlist,
                     http_rate,
+                    batch_size,
                     task_timeout,
                     insecure_tls,
                     passive_scripts,
@@ -864,6 +876,7 @@ fn run(
                         ports: ports.into_iter().map(|p| p.get()).collect(),
                         wordlist,
                         http_rate,
+                        batch_size,
                         task_timeout,
                         insecure_tls,
                         passive_scripts,

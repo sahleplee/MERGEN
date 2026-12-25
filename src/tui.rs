@@ -37,7 +37,9 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::{mpsc, watch};
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const FORM_FIELDS: usize = 8;
+const FORM_FIELDS: usize = 9;
+const HTTP_RATE_STEPS: &[u32] = &[5, 10, 20, 30, 50];
+const BATCH_SIZE_STEPS: &[u16] = &[256, 500, 1000, 1500, 2500, 4000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -112,6 +114,7 @@ pub struct ScanForm {
     pub ports: String,
     pub wordlist: String,
     pub http_rate: u32,
+    pub batch_size: u16,
     pub task_timeout: String,
     pub insecure_tls: bool,
     pub passive_scripts: bool,
@@ -128,7 +131,8 @@ impl Default for ScanForm {
             profile: Profile::Standard,
             ports: String::new(),
             wordlist: String::new(),
-            http_rate: 5,
+            http_rate: 20,
+            batch_size: crate::adapters::rustscan::DEFAULT_BATCH_SIZE,
             task_timeout: "1800".into(),
             insecure_tls: false,
             passive_scripts: false,
@@ -208,6 +212,7 @@ impl ScanForm {
             passive_scripts: self.passive_scripts,
             resume_scan_id: None,
             http_rate: self.http_rate,
+            batch_size: self.batch_size,
             wordlist,
             data_directory: data_dir.to_path_buf(),
         };
@@ -673,6 +678,9 @@ impl App {
                     if let Some(r) = p.http_rate {
                         self.form.http_rate = r;
                     }
+                    if let Some(b) = p.batch_size {
+                        self.form.batch_size = b;
+                    }
                     if let Some(t) = p.task_timeout {
                         self.form.task_timeout = t.to_string();
                     }
@@ -708,6 +716,7 @@ impl App {
                         ports,
                         wordlist: (!wl.is_empty()).then(|| PathBuf::from(wl)),
                         http_rate: Some(self.form.http_rate),
+                        batch_size: Some(self.form.batch_size),
                         task_timeout: self.form.task_timeout.trim().parse().ok(),
                         insecure_tls: self.form.insecure_tls,
                         passive_scripts: self.form.passive_scripts,
@@ -813,6 +822,10 @@ impl App {
                     self.form.target = target;
                     self.form.profile = scan.profile;
                     self.form.http_rate = scan.limits.http_requests_per_second;
+                    self.form.batch_size = scan.limits.rustscan_connections.clamp(
+                        crate::adapters::rustscan::MIN_BATCH_SIZE,
+                        crate::adapters::rustscan::MAX_BATCH_SIZE,
+                    );
                     self.form.task_timeout = scan.limits.port_discovery_seconds.to_string();
                     self.form.insecure_tls = scan.insecure_tls;
                     self.form.preset_msg = Some(format!(
@@ -905,19 +918,34 @@ impl App {
                 };
             }
             4 => {
-                self.form.http_rate = if forward {
-                    (self.form.http_rate % 5) + 1
-                } else if self.form.http_rate <= 1 {
-                    5
+                let idx = HTTP_RATE_STEPS
+                    .iter()
+                    .position(|&r| r == self.form.http_rate)
+                    .unwrap_or(2);
+                let next = if forward {
+                    (idx + 1) % HTTP_RATE_STEPS.len()
                 } else {
-                    self.form.http_rate - 1
+                    (idx + HTTP_RATE_STEPS.len() - 1) % HTTP_RATE_STEPS.len()
                 };
+                self.form.http_rate = HTTP_RATE_STEPS[next];
             }
             6 => {
                 self.form.insecure_tls = !self.form.insecure_tls;
             }
             7 => {
                 self.form.passive_scripts = !self.form.passive_scripts;
+            }
+            8 => {
+                let idx = BATCH_SIZE_STEPS
+                    .iter()
+                    .position(|&b| b == self.form.batch_size)
+                    .unwrap_or(3);
+                let next = if forward {
+                    (idx + 1) % BATCH_SIZE_STEPS.len()
+                } else {
+                    (idx + BATCH_SIZE_STEPS.len() - 1) % BATCH_SIZE_STEPS.len()
+                };
+                self.form.batch_size = BATCH_SIZE_STEPS[next];
             }
             _ => {}
         }
@@ -1314,10 +1342,11 @@ impl App {
                 "Profil",
                 "Portlar (opsiyonel)",
                 "Wordlist (opsiyonel)",
-                "HTTP Hızı (1-5/sn)",
+                "HTTP Hızı (1-50/sn)",
                 "Süre Sınırı (sn)",
                 "TLS Doğrulama",
                 "Pasif Nmap Betikleri",
+                "Port Hızı (Batch)",
             ]
         } else {
             [
@@ -1325,10 +1354,11 @@ impl App {
                 "Profile",
                 "Ports (optional)",
                 "Wordlist (optional)",
-                "HTTP Rate (1-5/s)",
+                "HTTP Rate (1-50/s)",
                 "Timeout (secs)",
                 "TLS Verification",
                 "Passive Nmap Scripts",
+                "Port Speed (Batch)",
             ]
         };
 
@@ -1354,9 +1384,9 @@ impl App {
             },
             if self.form.wordlist.is_empty() {
                 if tr {
-                    "gömülü SecLists (10 girdi)"
+                    "gömülü liste (347 girdi)"
                 } else {
-                    "bundled SecLists (10 entries)"
+                    "bundled list (347 entries)"
                 }
                 .into()
             } else {
@@ -1388,6 +1418,7 @@ impl App {
             } else {
                 "OFF (default)".into()
             },
+            format!("{} (ulimit 5000)", self.form.batch_size),
         ];
 
         let mut lines = Vec::new();

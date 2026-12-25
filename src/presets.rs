@@ -21,6 +21,8 @@ pub struct Preset {
     #[serde(default)]
     pub http_rate: Option<u32>,
     #[serde(default)]
+    pub batch_size: Option<u16>,
+    #[serde(default)]
     pub task_timeout: Option<u32>,
     #[serde(default)]
     pub insecure_tls: bool,
@@ -144,6 +146,7 @@ mod tests {
                 ports: vec![8080],
                 wordlist: None,
                 http_rate: Some(3),
+                batch_size: Some(1500),
                 task_timeout: Some(60),
                 insecure_tls: true,
                 passive_scripts: true,

@@ -87,7 +87,10 @@ mergen scan 127.0.0.1 --ports 22,8080 --profile quick --yes
 mergen scan --scope scope.toml --profile standard --passive-scripts --yes
 
 # Doğrudan URL taraması (yalnız web yetkisi; port taraması başlatmaz)
-mergen scan http://127.0.0.1:8080/app/ --profile standard --wordlist words.txt --http-rate 5 --yes
+mergen scan http://127.0.0.1:8080/app/ --profile standard --wordlist words.txt --http-rate 20 --yes
+
+# Hız ayarı: RustScan batch boyutu (64..=4500, varsayılan 1500) ve HTTP hızı (1..=50/sn, varsayılan 20)
+mergen scan 127.0.0.1 --profile standard --batch-size 1500 --http-rate 20 --yes
 
 # Kendinden imzalı laboratuvar TLS sertifikası
 mergen scan https://127.0.0.1:8443/ --profile quick --insecure-tls --yes

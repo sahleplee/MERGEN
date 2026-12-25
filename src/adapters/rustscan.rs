@@ -6,6 +6,10 @@ pub const QUALIFIED_KALI_REPORTED_VERSION: &str = "2.3.0";
 pub const QUALIFIED_KALI_SHA256: &str =
     "09c357563970f1dbdcc63157adf529c2742ad3621abe7cae62e8930f38e1f274";
 pub const TOP1000: &str = include_str!("../../config/rustscan-2.4.1-top1000.txt");
+pub const DEFAULT_BATCH_SIZE: u16 = 1500;
+pub const MIN_BATCH_SIZE: u16 = 64;
+pub const MAX_BATCH_SIZE: u16 = 4500;
+pub const DEFAULT_TIMEOUT_MS: u32 = 1500;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParseError(String);
@@ -62,11 +66,13 @@ pub fn port_ranges(ports: &BTreeSet<u16>) -> String {
 }
 
 /// The caller must pass a nonempty, authorized TCP port set.
-pub fn args(target: Ipv4Addr, ports: &BTreeSet<u16>) -> Vec<OsString> {
+pub fn args(target: Ipv4Addr, ports: &BTreeSet<u16>, batch_size: u16) -> Vec<OsString> {
     assert!(
         !ports.is_empty() && !ports.contains(&0),
         "invalid authorized TCP port set"
     );
+    let batch = batch_size.clamp(MIN_BATCH_SIZE, MAX_BATCH_SIZE);
+    let ulimit = usize::from(batch).saturating_add(500).max(5000);
     let mut args: Vec<OsString> = [
         "--greppable",
         "--scripts",
@@ -75,8 +81,12 @@ pub fn args(target: Ipv4Addr, ports: &BTreeSet<u16>) -> Vec<OsString> {
         // 2.4.1 reads config before checking no-config; /dev/null also prevents parse errors.
         "--config-path",
         "/dev/null",
+        "--ulimit",
+        &ulimit.to_string(),
         "--batch-size",
-        "64",
+        &batch.to_string(),
+        "--timeout",
+        &DEFAULT_TIMEOUT_MS.to_string(),
         "--addresses",
     ]
     .into_iter()
